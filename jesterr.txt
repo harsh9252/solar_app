@@ -1,0 +1,128 @@
+FAIL __tests__/App.test.tsx
+  √ renders correctly (487 ms)
+  × opens splash after onboarding and login after Get Started (22 ms)
+  × opens verification with the phone number entered on login (11 ms)
+  × opens Join As after continuing from verification (8 ms)
+  × opens Create Profile after continuing from Join As (9 ms)
+  × keeps login open when Continue is pressed with an empty number (8 ms)
+
+  ● opens splash after onboarding and login after Get Started
+
+    No instances found with props: {"children":"WORLD'S 1ST"}
+
+    [0m [90m  99 |[39m
+     [90m 100 |[39m   [36mawait[39m continueFromOnboarding(renderer)[33m;[39m
+    [31m[1m>[22m[39m[90m 101 |[39m   expect(renderer[33m.[39mroot[33m.[39mfindByProps({ children[33m:[39m [32m"WORLD'S 1ST"[39m }))[33m.[39mtoBeTruthy()[33m;[39m
+     [90m     |[39m                        [31m[1m^[22m[39m
+     [90m 102 |[39m
+     [90m 103 |[39m   [36mawait[39m continueFromSplash(renderer)[33m;[39m
+     [90m 104 |[39m   expect([0m
+
+      at expectOne (node_modules/react-test-renderer/cjs/react-test-renderer.development.js:16157:13)
+      at ReactTestInstance.Object.<anonymous>.process.env.NODE_ENV._proto.findByProps (node_modules/react-test-renderer/cjs/react-test-renderer.development.js:18256:18)
+      at Object.findByProps (__tests__/App.test.tsx:101:24)
+      at asyncGeneratorStep (node_modules/@babel/runtime/helpers/asyncToGenerator.js:3:17)
+      at _next (node_modules/@babel/runtime/helpers/asyncToGenerator.js:17:9)
+
+  ● opens verification with the phone number entered on login
+
+    No instances found with props: {"accessibilityLabel":"Get started"}
+
+    [0m [90m 50 |[39m   renderer[33m:[39m [33mReactTestRenderer[39m[33m.[39m[33mReactTestRenderer[39m[33m,[39m
+     [90m 51 |[39m ) {
+    [31m[1m>[22m[39m[90m 52 |[39m   [36mconst[39m getStartedButton [33m=[39m renderer[33m.[39mroot[33m.[39mfindByProps({
+     [90m    |[39m                                          [31m[1m^[22m[39m
+     [90m 53 |[39m     accessibilityLabel[33m:[39m [32m'Get started'[39m[33m,[39m
+     [90m 54 |[39m   })[33m;[39m
+     [90m 55 |[39m   [36mawait[39m [33mReactTestRenderer[39m[33m.[39mact(() [33m=>[39m {[0m
+
+      at expectOne (node_modules/react-test-renderer/cjs/react-test-renderer.development.js:16157:13)
+      at ReactTestInstance.Object.<anonymous>.process.env.NODE_ENV._proto.findByProps (node_modules/react-test-renderer/cjs/react-test-renderer.development.js:18256:18)
+      at findByProps (__tests__/App.test.tsx:52:42)
+      at asyncGeneratorStep (node_modules/@babel/runtime/helpers/asyncToGenerator.js:3:17)
+      at _next (node_modules/@babel/runtime/helpers/asyncToGenerator.js:17:9)
+      at node_modules/@babel/runtime/helpers/asyncToGenerator.js:22:7
+      at node_modules/@babel/runtime/helpers/asyncToGenerator.js:14:12
+      at apply (__tests__/App.test.tsx:58:2)
+      at apply (__tests__/App.test.tsx:49:34)
+      at continueFromSplash (__tests__/App.test.tsx:62:9)
+      at asyncGeneratorStep (node_modules/@babel/runtime/helpers/asyncToGenerator.js:3:17)
+      at _next (node_modules/@babel/runtime/helpers/asyncToGenerator.js:17:9)
+
+  ● opens Join As after continuing from verification
+
+    No instances found with props: {"accessibilityLabel":"Get started"}
+
+    [0m [90m 50 |[39m   renderer[33m:[39m [33mReactTestRenderer[39m[33m.[39m[33mReactTestRenderer[39m[33m,[39m
+     [90m 51 |[39m ) {
+    [31m[1m>[22m[39m[90m 52 |[39m   [36mconst[39m getStartedButton [33m=[39m renderer[33m.[39mroot[33m.[39mfindByProps({
+     [90m    |[39m                                          [31m[1m^[22m[39m
+     [90m 53 |[39m     accessibilityLabel[33m:[39m [32m'Get started'[39m[33m,[39m
+     [90m 54 |[39m   })[33m;[39m
+     [90m 55 |[39m   [36mawait[39m [33mReactTestRenderer[39m[33m.[39mact(() [33m=>[39m {[0m
+
+      at expectOne (node_modules/react-test-renderer/cjs/react-test-renderer.development.js:16157:13)
+      at ReactTestInstance.Object.<anonymous>.process.env.NODE_ENV._proto.findByProps (node_modules/react-test-renderer/cjs/react-test-renderer.development.js:18256:18)
+      at findByProps (__tests__/App.test.tsx:52:42)
+      at asyncGeneratorStep (node_modules/@babel/runtime/helpers/asyncToGenerator.js:3:17)
+      at _next (node_modules/@babel/runtime/helpers/asyncToGenerator.js:17:9)
+      at node_modules/@babel/runtime/helpers/asyncToGenerator.js:22:7
+      at node_modules/@babel/runtime/helpers/asyncToGenerator.js:14:12
+      at apply (__tests__/App.test.tsx:49:34)
+      at continueFromSplash (__tests__/App.test.tsx:62:9)
+      at asyncGeneratorStep (node_modules/@babel/runtime/helpers/asyncToGenerator.js:3:17)
+      at _next (node_modules/@babel/runtime/helpers/asyncToGenerator.js:17:9)
+
+  ● opens Create Profile after continuing from Join As
+
+    No instances found with props: {"accessibilityLabel":"Get started"}
+
+    [0m [90m 50 |[39m   renderer[33m:[39m [33mReactTestRenderer[39m[33m.[39m[33mReactTestRenderer[39m[33m,[39m
+     [90m 51 |[39m ) {
+    [31m[1m>[22m[39m[90m 52 |[39m   [36mconst[39m getStartedButton [33m=[39m renderer[33m.[39mroot[33m.[39mfindByProps({
+     [90m    |[39m                                          [31m[1m^[22m[39m
+     [90m 53 |[39m     accessibilityLabel[33m:[39m [32m'Get started'[39m[33m,[39m
+     [90m 54 |[39m   })[33m;[39m
+     [90m 55 |[39m   [36mawait[39m [33mReactTestRenderer[39m[33m.[39mact(() [33m=>[39m {[0m
+
+      at expectOne (node_modules/react-test-renderer/cjs/react-test-renderer.development.js:16157:13)
+      at ReactTestInstance.Object.<anonymous>.process.env.NODE_ENV._proto.findByProps (node_modules/react-test-renderer/cjs/react-test-renderer.development.js:18256:18)
+      at findByProps (__tests__/App.test.tsx:52:42)
+      at asyncGeneratorStep (node_modules/@babel/runtime/helpers/asyncToGenerator.js:3:17)
+      at _next (node_modules/@babel/runtime/helpers/asyncToGenerator.js:17:9)
+      at node_modules/@babel/runtime/helpers/asyncToGenerator.js:22:7
+      at node_modules/@babel/runtime/helpers/asyncToGenerator.js:14:12
+      at apply (__tests__/App.test.tsx:49:34)
+      at continueFromSplash (__tests__/App.test.tsx:62:9)
+      at asyncGeneratorStep (node_modules/@babel/runtime/helpers/asyncToGenerator.js:3:17)
+      at _next (node_modules/@babel/runtime/helpers/asyncToGenerator.js:17:9)
+
+  ● keeps login open when Continue is pressed with an empty number
+
+    No instances found with props: {"accessibilityLabel":"Get started"}
+
+    [0m [90m 50 |[39m   renderer[33m:[39m [33mReactTestRenderer[39m[33m.[39m[33mReactTestRenderer[39m[33m,[39m
+     [90m 51 |[39m ) {
+    [31m[1m>[22m[39m[90m 52 |[39m   [36mconst[39m getStartedButton [33m=[39m renderer[33m.[39mroot[33m.[39mfindByProps({
+     [90m    |[39m                                          [31m[1m^[22m[39m
+     [90m 53 |[39m     accessibilityLabel[33m:[39m [32m'Get started'[39m[33m,[39m
+     [90m 54 |[39m   })[33m;[39m
+     [90m 55 |[39m   [36mawait[39m [33mReactTestRenderer[39m[33m.[39mact(() [33m=>[39m {[0m
+
+      at expectOne (node_modules/react-test-renderer/cjs/react-test-renderer.development.js:16157:13)
+      at ReactTestInstance.Object.<anonymous>.process.env.NODE_ENV._proto.findByProps (node_modules/react-test-renderer/cjs/react-test-renderer.development.js:18256:18)
+      at findByProps (__tests__/App.test.tsx:52:42)
+      at asyncGeneratorStep (node_modules/@babel/runtime/helpers/asyncToGenerator.js:3:17)
+      at _next (node_modules/@babel/runtime/helpers/asyncToGenerator.js:17:9)
+      at node_modules/@babel/runtime/helpers/asyncToGenerator.js:22:7
+      at node_modules/@babel/runtime/helpers/asyncToGenerator.js:14:12
+      at apply (__tests__/App.test.tsx:49:34)
+      at continueFromSplash (__tests__/App.test.tsx:62:9)
+      at asyncGeneratorStep (node_modules/@babel/runtime/helpers/asyncToGenerator.js:3:17)
+      at _next (node_modules/@babel/runtime/helpers/asyncToGenerator.js:17:9)
+
+Test Suites: 1 failed, 1 total
+Tests:       5 failed, 1 passed, 6 total
+Snapshots:   0 total
+Time:        1.815 s, estimated 2 s
+Ran all test suites.

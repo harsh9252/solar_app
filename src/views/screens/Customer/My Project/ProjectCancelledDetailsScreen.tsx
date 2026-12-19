@@ -1,0 +1,484 @@
+import React, { useState } from 'react';
+import {
+  Platform,
+  Pressable,
+  StatusBar,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
+import {
+  ArrowLeft,
+  ArrowRight,
+  MoreHorizontal,
+  XCircle,
+} from 'lucide-react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import ProjectMoreSheet from './ProjectMoreSheet';
+import ProjectDetailsScreen from './ProjectDetailsScreen';
+
+const GREEN = '#007E3E';
+const INK_DARK = '#3E3E3E';
+const MUTED_GRAY = '#787A76';
+const BODY_SLATE = '#525C67';
+const BORDER_COLOR = '#E5E5E5';
+
+const BRICOLAGE_SEMIBOLD_FONT = Platform.select({
+  android: 'BricolageGrotesque-SemiBold',
+  ios: 'Bricolage Grotesque',
+  default: 'Bricolage Grotesque',
+});
+
+const BRICOLAGE_SEMIBOLD_WEIGHT = Platform.select<'600' | undefined>({
+  ios: '600',
+  default: undefined,
+});
+
+const BRICOLAGE_EXTRABOLD_FONT = Platform.select({
+  android: 'BricolageGrotesque-Bold',
+  ios: 'Bricolage Grotesque',
+  default: 'Bricolage Grotesque',
+});
+
+const BRICOLAGE_EXTRABOLD_WEIGHT = Platform.select<'800' | undefined>({
+  ios: '800',
+  default: undefined,
+});
+
+const MANROPE_REGULAR_FONT = 'Manrope';
+const MANROPE_MEDIUM_FONT = 'Manrope';
+const MANROPE_MEDIUM_WEIGHT = '500' as const;
+const MANROPE_SEMIBOLD_FONT = 'Manrope';
+const MANROPE_SEMIBOLD_WEIGHT = '600' as const;
+const MANROPE_BOLD_FONT = 'Manrope';
+const MANROPE_BOLD_WEIGHT = '700' as const;
+
+export type ProjectCancelledDetailsScreenProps = {
+  onBack?: () => void;
+  onRepostRequirements?: () => void;
+  projectTitle?: string;
+  projectId?: string;
+  systemType?: string;
+  cancelledOn?: string;
+  cancelledBy?: string;
+  cancellationReason?: string;
+};
+
+export default function ProjectCancelledDetailsScreen({
+  onBack,
+  onRepostRequirements,
+  projectTitle = 'Residential Solar Installation',
+  projectId = 'ZBE-99201',
+  systemType = 'On-Grid Solar',
+  cancelledOn = '14 Aug 2026',
+  cancelledBy = 'Cancelled by Customer',
+  cancellationReason = 'The project was cancelled because the customer decided not to proceed with the installation at this time.',
+}: ProjectCancelledDetailsScreenProps) {
+  const insets = useSafeAreaInsets();
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const [viewingDetails, setViewingDetails] = useState(false);
+
+  if (viewingDetails) {
+    return (
+      <ProjectDetailsScreen
+        onBack={() => setViewingDetails(false)}
+        title="Project Details"
+        subtitle={`Rooftop Solar • ID: ${projectId}`}
+      />
+    );
+  }
+
+  return (
+    <View style={styles.root}>
+      <StatusBar barStyle="dark-content" />
+
+      {/* Top Header */}
+      <View style={[styles.header, { paddingTop: insets.top + 10 }]}>
+        <Pressable
+          accessibilityLabel="Back"
+          accessibilityRole="button"
+          onPress={onBack}
+          style={({ pressed }) => [styles.iconBtn, pressed && styles.pressed]}
+        >
+          <ArrowLeft size={18} color="#141414" strokeWidth={2.2} />
+        </Pressable>
+
+        <View style={styles.headerTitleWrap}>
+          <Text style={styles.headerTitle}>Project Completed</Text>
+          <Text style={styles.headerSubtitle}>
+            Rooftop Solar • ID: {projectId}
+          </Text>
+        </View>
+
+        <Pressable
+          accessibilityLabel="More options"
+          accessibilityRole="button"
+          onPress={() => setMoreMenuOpen(true)}
+          style={({ pressed }) => [styles.moreBtn, pressed && styles.pressed]}
+        >
+          <MoreHorizontal size={20} color="#3E3E3E" strokeWidth={2.2} />
+        </Pressable>
+      </View>
+
+      {/* Fixed (Non-scrolling) Content Body */}
+      <View style={styles.fixedBody}>
+        {/* ==================================================================
+            1. HERO CANCELLED BADGE
+           ================================================================== */}
+        <View style={styles.heroSection}>
+          <View style={styles.badgeOuter}>
+            <View style={styles.badgeInner}>
+              <XCircle size={40} color="#F7B53A" strokeWidth={2.5} />
+            </View>
+          </View>
+
+          <Text style={styles.heroTitle}>Project Cancelled</Text>
+          <Text style={styles.heroSubtitle}>
+            This project was cancelled and is no longer active.
+          </Text>
+        </View>
+
+        {/* ==================================================================
+            2. SECTION-2 SUMMARY CARD
+           ================================================================== */}
+        <View style={styles.summaryCard}>
+          <View style={styles.summaryHeader}>
+            <Text style={styles.projectMainTitle}>{projectTitle}</Text>
+            <Text style={styles.projectMainSpecs}>5 kW · Chandigarh</Text>
+          </View>
+
+          <View style={styles.divider} />
+
+          <View style={styles.metaSection}>
+            <View style={styles.metaRow}>
+              <Text style={styles.metaLabel}>System Type</Text>
+              <Text style={styles.metaValue}>{systemType}</Text>
+            </View>
+
+            <View style={styles.divider} />
+
+            <View style={styles.metaRow}>
+              <Text style={styles.metaLabel}>Cancelled on</Text>
+              <Text style={styles.metaValue}>{cancelledOn}</Text>
+            </View>
+          </View>
+        </View>
+
+        {/* ==================================================================
+            3. WHY WAS THIS PROJECT CANCELLED? (FRAME)
+           ================================================================== */}
+        <View style={styles.whyCancelledCard}>
+          <Text style={styles.cardHeading}>Why was this project cancelled?</Text>
+
+          {/* Inner Reason Box: 302 x 113 */}
+          <View style={styles.innerReasonBox}>
+            <Text style={styles.reasonTitle}>{cancelledBy}</Text>
+            <Text style={styles.reasonText}>{cancellationReason}</Text>
+          </View>
+        </View>
+      </View>
+
+      {/* ==================================================================
+          BOTTOM STICKY REPOST BUTTON
+         ================================================================== */}
+      <View
+        style={[
+          styles.bottomBar,
+          { paddingBottom: Math.max(insets.bottom, 16) + 16 },
+        ]}
+      >
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Repost the Requirements"
+          onPress={onRepostRequirements}
+          style={({ pressed }) => [styles.repostBtn, pressed && styles.pressed]}
+        >
+          <Text style={styles.repostBtnText}>Repost the Requirements</Text>
+          <ArrowRight size={18} color="#FFFFFF" strokeWidth={2.6} />
+        </Pressable>
+      </View>
+
+      {/* More Options Sheet */}
+      <ProjectMoreSheet
+        visible={moreMenuOpen}
+        onClose={() => setMoreMenuOpen(false)}
+        onViewProjectDetails={() => setViewingDetails(true)}
+        showDispute={false}
+        showHomeIndicator={false}
+      />
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  root: {
+    flex: 1,
+    backgroundColor: '#FAFAFA',
+  },
+  pressed: {
+    opacity: 0.85,
+    transform: [{ scale: 0.98 }],
+  },
+
+  /* Header */
+  header: {
+    backgroundColor: '#FFFFFF',
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 16,
+    paddingBottom: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: '#F0F0F0',
+    gap: 12,
+  },
+  iconBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: '#F4F5F2',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  moreBtn: {
+    width: 36,
+    height: 36,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  headerTitleWrap: {
+    flex: 1,
+    justifyContent: 'center',
+    alignItems: 'flex-start',
+    gap: 2,
+  },
+  headerTitle: {
+    fontFamily: BRICOLAGE_SEMIBOLD_FONT,
+    fontWeight: BRICOLAGE_SEMIBOLD_WEIGHT,
+    fontSize: 18,
+    lineHeight: 18,
+    letterSpacing: 0,
+    color: INK_DARK,
+    textAlign: 'left',
+    includeFontPadding: false,
+  },
+  headerSubtitle: {
+    fontFamily: MANROPE_REGULAR_FONT,
+    fontWeight: '400',
+    fontSize: 12,
+    lineHeight: 12,
+    letterSpacing: 0,
+    color: MUTED_GRAY,
+    textAlign: 'left',
+    includeFontPadding: false,
+  },
+
+  /* Fixed (Non-scrolling) Body Container */
+  fixedBody: {
+    flex: 1,
+    paddingHorizontal: 16,
+    paddingTop: 12,
+    justifyContent: 'space-evenly',
+    alignItems: 'center',
+  },
+
+  /* Hero Section */
+  heroSection: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  badgeOuter: {
+    width: 118,
+    height: 118,
+    borderRadius: 59,
+    backgroundColor: 'rgba(247, 181, 58, 0.1)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 4,
+  },
+  badgeInner: {
+    width: 100,
+    height: 100,
+    borderRadius: 50,
+    backgroundColor: 'rgba(247, 181, 58, 0.1)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  heroTitle: {
+    fontFamily: BRICOLAGE_EXTRABOLD_FONT,
+    fontWeight: BRICOLAGE_EXTRABOLD_WEIGHT,
+    fontSize: 24,
+    lineHeight: 24,
+    letterSpacing: 0,
+    textAlign: 'center',
+    color: INK_DARK,
+    includeFontPadding: false,
+  },
+  heroSubtitle: {
+    fontFamily: MANROPE_REGULAR_FONT,
+    fontWeight: '400',
+    fontSize: 14,
+    lineHeight: 20,
+    letterSpacing: 0,
+    textAlign: 'center',
+    color: MUTED_GRAY,
+    maxWidth: 290,
+    includeFontPadding: false,
+  },
+
+  /* Section-2 Summary Card */
+  summaryCard: {
+    width: 342,
+    maxWidth: '100%',
+    minHeight: 183,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 20,
+    borderWidth: 1,
+    borderColor: BORDER_COLOR,
+    paddingTop: 20,
+    paddingBottom: 20,
+    paddingHorizontal: 20,
+    gap: 16,
+    alignSelf: 'center',
+    opacity: 1,
+    justifyContent: 'center',
+  },
+  summaryHeader: {
+    gap: 4,
+  },
+  projectMainTitle: {
+    fontFamily: BRICOLAGE_EXTRABOLD_FONT,
+    fontWeight: BRICOLAGE_EXTRABOLD_WEIGHT,
+    fontSize: 18,
+    lineHeight: 18,
+    letterSpacing: 0,
+    color: INK_DARK,
+    includeFontPadding: false,
+  },
+  projectMainSpecs: {
+    fontFamily: MANROPE_REGULAR_FONT,
+    fontWeight: '400',
+    fontSize: 14,
+    lineHeight: 14,
+    letterSpacing: 0,
+    color: MUTED_GRAY,
+    includeFontPadding: false,
+  },
+  divider: {
+    height: 1,
+    backgroundColor: BORDER_COLOR,
+    width: '100%',
+  },
+  metaSection: {
+    gap: 12,
+  },
+  metaRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  metaLabel: {
+    fontFamily: MANROPE_MEDIUM_FONT,
+    fontWeight: MANROPE_MEDIUM_WEIGHT,
+    fontSize: 14,
+    lineHeight: 14,
+    letterSpacing: 0,
+    color: MUTED_GRAY,
+    includeFontPadding: false,
+  },
+  metaValue: {
+    fontFamily: MANROPE_SEMIBOLD_FONT,
+    fontWeight: MANROPE_SEMIBOLD_WEIGHT,
+    fontSize: 14,
+    lineHeight: 14,
+    letterSpacing: 0,
+    color: INK_DARK,
+    includeFontPadding: false,
+  },
+
+  /* Section-3 Frame (Why was this project cancelled?) */
+  whyCancelledCard: {
+    width: 342,
+    maxWidth: '100%',
+    height: 187,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 20,
+    borderWidth: 1,
+    borderColor: BORDER_COLOR,
+    padding: 20,
+    gap: 12,
+    alignSelf: 'center',
+    opacity: 1,
+    justifyContent: 'center',
+  },
+  cardHeading: {
+    fontFamily: BRICOLAGE_EXTRABOLD_FONT,
+    fontWeight: BRICOLAGE_EXTRABOLD_WEIGHT,
+    fontSize: 18,
+    lineHeight: 18,
+    letterSpacing: 0,
+    color: INK_DARK,
+    includeFontPadding: false,
+  },
+  innerReasonBox: {
+    width: 302,
+    maxWidth: '100%',
+    height: 113,
+    backgroundColor: '#FAFAFA',
+    borderWidth: 1,
+    borderColor: '#E5E5E5',
+    borderRadius: 12,
+    padding: 16,
+    gap: 8,
+    opacity: 1,
+    justifyContent: 'center',
+  },
+  reasonTitle: {
+    fontFamily: MANROPE_BOLD_FONT,
+    fontWeight: MANROPE_BOLD_WEIGHT,
+    fontSize: 14,
+    lineHeight: 14,
+    letterSpacing: 0,
+    color: INK_DARK,
+    includeFontPadding: false,
+  },
+  reasonText: {
+    fontFamily: 'Manrope',
+    fontWeight: '400',
+    fontSize: 13,
+    lineHeight: 18,
+    letterSpacing: 0,
+    color: BODY_SLATE,
+  },
+
+  /* Bottom Sticky Bar */
+  bottomBar: {
+    backgroundColor: '#FAFAFA',
+    paddingHorizontal: 24,
+    paddingTop: 8,
+  },
+  repostBtn: {
+    width: '100%',
+    height: 48,
+    borderRadius: 200,
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    backgroundColor: '#007E3E',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    shadowColor: '#007E3E',
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.16,
+    shadowRadius: 10,
+    elevation: 6,
+  },
+  repostBtnText: {
+    fontFamily: 'Manrope',
+    fontWeight: '600',
+    fontSize: 16,
+    lineHeight: 20,
+    color: '#FFFFFF',
+  },
+});

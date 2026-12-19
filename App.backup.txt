@@ -1,0 +1,169 @@
+import React, { useEffect, useState } from 'react';
+import { BackHandler } from 'react-native';
+import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { LanguageProvider, useLanguage } from './src/i18n/LanguageContext';
+import OnboardingScreen from './src/views/screens/OnboardingScreen';
+import SplashScreen from './src/views/screens/SplashScreen';
+import LoginScreen from './src/views/screens/LoginScreen';
+import VerificationScreen from './src/views/screens/VerificationScreen';
+import JoinAsScreen from './src/views/screens/JoinAsScreen';
+import SelectVendorProfileScreen from './src/views/screens/Vendor(B2C)/RoleScreen';
+import CompanyBusinessDetailsScreen from './src/views/screens/Vendor(B2C)/Company&BusinessDetailsScreen';
+import CreateProfileScreen from './src/views/screens/customer/CreateProfileScreen';
+import SelectSystemsScreen from './src/views/screens/Vendor(B2C)/SelectSystemScreen';
+import BusinessScreen from './src/views/screens/Vendor(B2C)/BusinessScreen';
+import BankAccountScreen from './src/views/screens/Vendor(B2C)/BankAccountScreen';
+import CompanyProfileScreen from './src/views/screens/Vendor(B2C)/CompanyProfileScreen';
+import SubmittedScreen from './src/views/screens/Vendor(B2C)/SubmittedScreen';
+import DashboardScreen from './src/views/screens/customer/CustomerDashboardScreen';
+import NotificationsScreen from './src/views/screens/customer/NotificationsScreen';
+
+type AppScreen =
+  | 'onboarding'
+  | 'splash'
+  | 'login'
+  | 'verification'
+  | 'joinAs'
+  | 'selectVendorProfile'
+  | 'businessDocs'
+  | 'bankAccount'
+  | 'companyProfile'
+  | 'submitted'
+  | 'companyBusinessDetails'
+  | 'selectSystems'
+  | 'profile'
+  | 'dashboard'
+  | 'notifications';
+
+const PREVIOUS_SCREEN: Record<AppScreen, AppScreen> = {
+  onboarding: 'onboarding',
+  splash: 'onboarding',
+  login: 'splash',
+  verification: 'login',
+  joinAs: 'verification',
+  selectVendorProfile: 'joinAs',
+  businessDocs: 'selectVendorProfile',
+  bankAccount: 'businessDocs',
+  companyProfile: 'bankAccount',
+  submitted: 'companyProfile',
+  companyBusinessDetails: 'bankAccount',
+  selectSystems: 'companyBusinessDetails',
+  profile: 'joinAs',
+  dashboard: 'profile',
+  notifications: 'dashboard',
+};
+
+function AppContent() {
+  const [screen, setScreen] = useState<AppScreen>('onboarding');
+  const [phoneNumber, setPhoneNumber] = useState('');
+  const { setLanguage } = useLanguage();
+
+  useEffect(() => {
+    if (screen === 'onboarding') {
+      return;
+    }
+
+    const subscription = BackHandler.addEventListener(
+      'hardwareBackPress',
+      () => {
+        setScreen(PREVIOUS_SCREEN[screen]);
+        return true;
+      },
+    );
+
+    return () => subscription.remove();
+  }, [screen]);
+
+  return (
+    <>
+      {screen === 'onboarding' ? (
+        <OnboardingScreen
+          onContinue={(lang) => {
+            setLanguage(lang);
+            setScreen('splash');
+          }}
+        />
+      ) : screen === 'splash' ? (
+        <SplashScreen onGetStarted={() => setScreen('login')} />
+      ) : screen === 'login' ? (
+        <LoginScreen
+          mobileNumber={phoneNumber}
+          onMobileNumberChange={setPhoneNumber}
+          onContinue={(number) => {
+            setPhoneNumber(number);
+            setScreen('verification');
+          }}
+        />
+      ) : screen === 'verification' ? (
+        <VerificationScreen
+          phoneNumber={phoneNumber}
+          onEditPhone={() => setScreen('login')}
+          onContinue={() => setScreen('joinAs')}
+        />
+      ) : screen === 'joinAs' ? (
+        <JoinAsScreen
+          onContinue={(role) => {
+            if (role === 'vendor') {
+              setScreen('selectVendorProfile');
+            } else {
+              setScreen('profile');
+            }
+          }}
+          onBack={() => setScreen('verification')}
+          onEditPhone={() => setScreen('verification')}
+        />
+      ) : screen === 'selectVendorProfile' ? (
+        <SelectVendorProfileScreen
+          onContinue={() => setScreen('businessDocs')}
+          onBack={() => setScreen('joinAs')}
+        />
+      ) : screen === 'businessDocs' ? (
+        <BusinessScreen
+          onContinue={() => setScreen('bankAccount')}
+          onBack={() => setScreen('selectVendorProfile')}
+        />
+      ) : screen === 'bankAccount' ? (
+        <BankAccountScreen
+          onContinue={() => setScreen('companyProfile')}
+          onBack={() => setScreen('businessDocs')}
+        />
+      ) : screen === 'companyProfile' ? (
+        <CompanyProfileScreen
+          onContinue={() => setScreen('submitted')}
+          onBack={() => setScreen('bankAccount')}
+        />
+      ) : screen === 'submitted' ? (
+        <SubmittedScreen />
+      ) : screen === 'companyBusinessDetails' ? (
+        <CompanyBusinessDetailsScreen
+          onContinue={() => setScreen('selectSystems')}
+          onBack={() => setScreen('selectVendorProfile')}
+        />
+      ) : screen === 'selectSystems' ? (
+        <SelectSystemsScreen
+          onContinue={() => setScreen('profile')}
+          onBack={() => setScreen('companyBusinessDetails')}
+        />
+      ) : screen === 'dashboard' ? (
+        <DashboardScreen onOpenNotifications={() => setScreen('notifications')} />
+      ) : screen === 'notifications' ? (
+        <NotificationsScreen onBack={() => setScreen('dashboard')} />
+      ) : (
+        <CreateProfileScreen
+          phoneNumber={phoneNumber}
+          onContinue={() => setScreen('dashboard')}
+        />
+      )}
+    </>
+  );
+}
+
+export default function App() {
+  return (
+    <SafeAreaProvider>
+      <LanguageProvider>
+        <AppContent />
+      </LanguageProvider>
+    </SafeAreaProvider>
+  );
+}
