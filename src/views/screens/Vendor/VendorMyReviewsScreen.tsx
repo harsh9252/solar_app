@@ -1,5 +1,6 @@
-import React from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
+  ActivityIndicator,
   Platform,
   Pressable,
   ScrollView,
@@ -10,7 +11,11 @@ import {
 } from 'react-native';
 import { ArrowLeft, Star } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { getVendorOwnReviews, getVendorReviews } from '../../../api/reviews';
+import { isApiError } from '../../../api/errors';
+import StatusBanner from '../../components/common/StatusBanner';
 
+const GREEN = '#007E3E';
 const INK_DARK = '#141414';
 const MUTED_GRAY = '#787A76';
 const BORDER_LIGHT = '#E5E5E5';
@@ -30,24 +35,11 @@ const BRICOLAGE_BOLD_WEIGHT = Platform.select<'700' | '800' | undefined>({
 });
 
 const BRICOLAGE_EXTRABOLD_WEIGHT = Platform.select<'700' | '800' | undefined>({
-  ios: '800',
+  ios: '700',
   default: undefined,
 });
 
-type RatingRow = {
-  stars: number;
-  count: string;
-};
-
-const RATING_ROWS: RatingRow[] = [
-  { stars: 5, count: '50' },
-  { stars: 4, count: '25' },
-  { stars: 3, count: '20' },
-  { stars: 2, count: '05' },
-  { stars: 1, count: '00' },
-];
-
-type Review = {
+type ReviewItem = {
   id: string;
   initials: string;
   name: string;
@@ -56,32 +48,56 @@ type Review = {
   rating: number;
 };
 
-const REVIEWS: Review[] = [
-  {
-    id: 'abhishek',
-    initials: 'AS',
-    name: 'Abhishek Solanki',
-    service: 'Residential Solar Panel Installation',
-    text: 'Residential Solar Panel InstallationResidential Solar Panel InstallationResidential Solar Panel InstallationResidential Solar Pan..',
-    rating: 4,
-  },
-  {
-    id: 'tanvi',
-    initials: 'TV',
-    name: 'Tanvi Verma',
-    service: 'Residential Solar Panel Installation',
-    text: 'Residential Solar Panel InstallationResidential Solar Panel InstallationResidential Solar Panel InstallationResidential Solar Pan..',
-    rating: 4,
-  },
-  {
-    id: 'divyanshu',
-    initials: 'DT',
-    name: 'Divyanshu Tripathi',
-    service: 'Residential Solar Panel Installation',
-    text: 'Residential Solar Panel InstallationResidential Solar Panel InstallationResidential Solar Panel InstallationResidential Solar Pan..',
-    rating: 4,
-  },
-];
+function getInitials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return 'CU';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0] ?? ''}${parts[1][0] ?? ''}`.toUpperCase();
+}
+
+function normalizeReview(raw: unknown, idx: number): ReviewItem {
+  const rec = (raw && typeof raw === 'object' ? raw : {}) as Record<
+    string,
+    unknown
+  >;
+  const name =
+    (typeof rec.name === 'string' && rec.name.trim()) ||
+    (typeof rec.customerName === 'string' && rec.customerName.trim()) ||
+    (typeof rec.vendorName === 'string' && rec.vendorName.trim()) ||
+    'Customer';
+  const initials =
+    (typeof rec.initials === 'string' && rec.initials.trim()) ||
+    getInitials(name);
+  const service =
+    (typeof rec.service === 'string' && rec.service.trim()) ||
+    (typeof rec.projectCode === 'string' && rec.projectCode.trim()) ||
+    'Residential Solar Panel Installation';
+  const text =
+    (typeof rec.text === 'string' && rec.text.trim()) ||
+    (typeof rec.comment === 'string' && rec.comment.trim()) ||
+    'No review text available';
+  const ratingRaw =
+    rec.rating ?? rec.overallRating ?? rec.vendorRating ?? 0;
+  const rating =
+    typeof ratingRaw === 'number' && !Number.isNaN(ratingRaw) ? ratingRaw : 0;
+
+  return {
+    id: String(rec.id ?? `review-${idx}`),
+    initials,
+    name,
+    service,
+    text,
+    rating,
+  };
+}
+
+type StarRatingProps = {
+  rating: number;
+  size: number;
+  gap: number;
+  filledColor?: string;
+  showBorder?: boolean;
+};
 
 function StarRating({
   rating,
@@ -89,13 +105,7 @@ function StarRating({
   gap,
   filledColor = STAR_GOLD,
   showBorder = false,
-}: {
-  rating: number;
-  size: number;
-  gap: number;
-  filledColor?: string;
-  showBorder?: boolean;
-}) {
+}: StarRatingProps) {
   return (
     <View style={[styles.starsRow, { gap }]}>
       {[1, 2, 3, 4, 5].map((index) => {
@@ -116,12 +126,76 @@ function StarRating({
 
 export type VendorMyReviewsScreenProps = {
   onBack?: () => void;
+  vendorId?: string;
 };
 
 export default function VendorMyReviewsScreen({
   onBack,
+  vendorId,
 }: VendorMyReviewsScreenProps) {
   const insets = useSafeAreaInsets();
+
+  const [ownReviews, setOwnReviews] = useState<ReviewItem[]>([]);
+  const [ownReviewsLoading, setOwnReviewsLoading] = useState(true);
+  const [ownReviewsError, setOwnReviewsError] = useState<string | null>(null);
+  const [vendorReviews, setVendorReviews] = useState<ReviewItem[]>([]);
+  const [vendorReviewsLoading, setVendorReviewsLoading] = useState(true);
+  const [vendorReviewsError, setVendorReviewsError] = useState<string | null>(
+    null,
+  );
+
+  const fetchOwnReviews = useCallback(async () => {
+    setOwnReviewsLoading(true);
+    setOwnReviewsError(null);
+    try {
+      const result = await getVendorOwnReviews();
+      const rawList = Array.isArray(result?.reviews) ? result.reviews : [];
+      setOwnReviews(rawList.map(normalizeReview));
+    } catch (err) {
+      const msg = isApiError(err)
+        ? err.message
+        : err instanceof Error
+          ? err.message
+          : 'Failed to load reviews';
+      setOwnReviewsError(msg);
+    } finally {
+      setOwnReviewsLoading(false);
+    }
+  }, []);
+
+  const fetchVendorReviews = useCallback(async () => {
+    if (!vendorId) {
+      setVendorReviewsLoading(false);
+      return;
+    }
+    setVendorReviewsLoading(true);
+    setVendorReviewsError(null);
+    try {
+      const result = await getVendorReviews(vendorId);
+      const rawList = Array.isArray(result?.reviews) ? result.reviews : [];
+      setVendorReviews(rawList.map(normalizeReview));
+    } catch (err) {
+      const msg = isApiError(err)
+        ? err.message
+        : err instanceof Error
+          ? err.message
+          : 'Failed to load reviews';
+      setVendorReviewsError(msg);
+    } finally {
+      setVendorReviewsLoading(false);
+    }
+  }, [vendorId]);
+
+  useEffect(() => {
+    fetchOwnReviews();
+  }, [fetchOwnReviews]);
+
+  useEffect(() => {
+    fetchVendorReviews();
+  }, [fetchVendorReviews]);
+
+  const displayedReviews = vendorId ? vendorReviews : ownReviews;
+  const activeError = ownReviewsError || vendorReviewsError;
 
   return (
     <View style={styles.root}>
@@ -144,83 +218,118 @@ export default function VendorMyReviewsScreen({
         <Text style={styles.headerTitle}>My Reviews</Text>
       </View>
 
-      <ScrollView
-        style={styles.scroll}
-        contentContainerStyle={[
-          styles.scrollContent,
-          { paddingBottom: insets.bottom + 24 },
-        ]}
-        showsVerticalScrollIndicator={false}
-      >
-        {/* ==================================================================
-            2. OUR REVIEWS CARD
-               width 342 / radius 16 / border 1px #E5E5E5 / padding 18 / gap 14
-               shadow 0 8 24 #1B7A3D0A
-           ================================================================== */}
-        <View style={styles.ratingsCard}>
-          <View style={styles.ratingsCardHead}>
-            <Text style={styles.ratingsCardLabel}>Our Reviews</Text>
-          </View>
-
-          <View style={styles.ratingsDivider} />
-
-          <View style={styles.ratingsList}>
-            {RATING_ROWS.map((row, index) => (
-              <React.Fragment key={row.stars}>
-                <View style={styles.ratingsRow}>
-                  <Text style={styles.ratingsStarLabel}>{row.stars}</Text>
-                  <StarRating rating={row.stars} size={20} gap={2} />
-                  <View style={styles.ratingsSpacer} />
-                  <Text style={styles.ratingsCount}>{row.count}</Text>
-                </View>
-                {index < RATING_ROWS.length - 1 ? (
-                  <View style={styles.ratingsRowDivider} />
-                ) : null}
-              </React.Fragment>
-            ))}
-          </View>
+      {ownReviewsLoading && vendorReviewsLoading ? (
+        <View style={styles.loadingPlaceholder}>
+          <ActivityIndicator size="small" color={GREEN} />
+          <Text style={styles.loadingText}>Loading reviews...</Text>
         </View>
+      ) : (
+        <ScrollView
+          style={styles.scroll}
+          contentContainerStyle={[
+            styles.scrollContent,
+            { paddingBottom: insets.bottom + 24 },
+          ]}
+          showsVerticalScrollIndicator={false}
+        >
+          {activeError ? (
+            <StatusBanner
+              message={activeError}
+              variant="error"
+              onRetry={() => {
+                fetchOwnReviews();
+                fetchVendorReviews();
+              }}
+            />
+          ) : null}
 
-        {/* ==================================================================
-            3. ALL REVIEWS
-           ================================================================== */}
-        <Text style={styles.allReviewsHeading}>All reviews</Text>
-
-        <View style={styles.reviewsList}>
-          {REVIEWS.map((review) => (
-            <View key={review.id} style={styles.reviewCard}>
-              <View style={styles.reviewHeaderRow}>
-                <View style={styles.avatarBox}>
-                  <Text style={styles.avatarInitials}>{review.initials}</Text>
-                </View>
-
-                <View style={styles.reviewHeaderCopy}>
-                  <Text style={styles.reviewName} numberOfLines={1}>
-                    {review.name}
-                  </Text>
-                  <Text style={styles.reviewService} numberOfLines={1}>
-                    {review.service}
-                  </Text>
-                </View>
-              </View>
-
-              <View style={styles.reviewDivider} />
-
-              <Text style={styles.reviewText} numberOfLines={3}>
-                {review.text}
-              </Text>
-
-              <StarRating
-                rating={review.rating}
-                size={14}
-                gap={4}
-                filledColor={STAR_GOLD_REFERENCE}
-                showBorder
-              />
+          {/* ==================================================================
+              2. OUR REVIEWS CARD
+                 width 342 / radius 16 / border 1px #E5E5E5 / padding 18 / gap 14
+                 shadow 0 8 24 #1B7A3D0A
+             ================================================================== */}
+          <View style={styles.ratingsCard}>
+            <View style={styles.ratingsCardHead}>
+              <Text style={styles.ratingsCardLabel}>Our Reviews</Text>
             </View>
-          ))}
-        </View>
-      </ScrollView>
+
+            <View style={styles.ratingsDivider} />
+
+            <View style={styles.ratingsList}>
+              {ownReviews.length > 0 ? (
+                ownReviews.map((row, index) => {
+                  const rating = row.rating || 0;
+                  return (
+                    <React.Fragment key={row.id}>
+                      <View style={styles.ratingsRow}>
+                        <Text style={styles.ratingsStarLabel}>{rating}</Text>
+                        <StarRating rating={rating} size={20} gap={2} />
+                        <View style={styles.ratingsSpacer} />
+                        <Text style={styles.ratingsCount}>
+                          {row.initials || '0'}
+                        </Text>
+                      </View>
+                      {index < ownReviews.length - 1 ? (
+                        <View style={styles.ratingsRowDivider} />
+                      ) : null}
+                    </React.Fragment>
+                  );
+                })
+              ) : (
+                <Text style={styles.noReviewsText}>No reviews yet</Text>
+              )}
+            </View>
+          </View>
+
+          {/* ==================================================================
+              3. ALL REVIEWS
+             ================================================================== */}
+          <Text style={styles.allReviewsHeading}>All reviews</Text>
+
+          <View style={styles.reviewsList}>
+            {displayedReviews.length > 0 ? (
+              displayedReviews.map((review) => {
+                return (
+                  <View key={review.id} style={styles.reviewCard}>
+                    <View style={styles.reviewHeaderRow}>
+                      <View style={styles.avatarBox}>
+                        <Text style={styles.avatarInitials}>
+                          {review.initials || 'AS'}
+                        </Text>
+                      </View>
+
+                      <View style={styles.reviewHeaderCopy}>
+                        <Text style={styles.reviewName} numberOfLines={1}>
+                          {review.name || 'Customer Name'}
+                        </Text>
+                        <Text style={styles.reviewService} numberOfLines={1}>
+                          {review.service || 'Residential Solar Panel Installation'}
+                        </Text>
+                      </View>
+                    </View>
+
+                    <View style={styles.reviewDivider} />
+
+                    <Text style={styles.reviewText} numberOfLines={3}>
+                      {review.text || 'No review text available'}
+                    </Text>
+
+                    <StarRating
+                      rating={review.rating || 0}
+                      size={14}
+                      gap={4}
+                      filledColor={STAR_GOLD_REFERENCE}
+                      showBorder
+                    />
+                  </View>
+                );
+              })
+            ) : (
+              <Text style={styles.noReviewsText}>No reviews yet</Text>
+            )}
+          </View>
+        </ScrollView>
+      )}
     </View>
   );
 }
@@ -426,5 +535,27 @@ const styles = StyleSheet.create({
     letterSpacing: 0,
     color: MUTED_GRAY,
     includeFontPadding: false,
+  },
+
+  /* Helper styles */
+  loadingPlaceholder: {
+    flex: 1,
+    padding: 24,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 10,
+  },
+  loadingText: {
+    fontSize: 14,
+    fontFamily: 'Manrope',
+    color: MUTED_GRAY,
+    textAlign: 'center',
+  },
+  noReviewsText: {
+    padding: 24,
+    textAlign: 'center',
+    color: MUTED_GRAY,
+    fontFamily: 'Manrope',
+    fontSize: 14,
   },
 });

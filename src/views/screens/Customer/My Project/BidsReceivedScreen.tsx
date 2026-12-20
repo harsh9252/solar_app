@@ -1,7 +1,9 @@
 import React, { useState } from 'react';
 import {
+  ActivityIndicator,
   Platform,
   Pressable,
+  RefreshControl,
   ScrollView,
   StatusBar,
   StyleSheet,
@@ -10,20 +12,33 @@ import {
 } from 'react-native';
 import {
   ArrowLeft,
+  Bookmark,
   CheckCircle2,
   ChevronDown,
   Clock,
   CreditCard,
+  GitCompare,
   Lock,
   MoreHorizontal,
   ShieldCheck,
   Star,
+  XCircle,
 } from 'lucide-react-native';
 import Svg, { Defs, Line, Path, RadialGradient, Rect, Stop } from 'react-native-svg';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import type { CustomerBidItem, CustomerBidSort } from '../../../../api/bids';
 import { useSettings } from '../../../../controllers/SettingsContext';
+import { useRequirementBids } from '../../../../hooks/useRequirementBids';
 import { formatINR } from '../../../../utils/format';
-import SortingScreen, { SORT_OPTIONS } from './sortingScreen';
+import ConfirmModal from '../../../components/common/ConfirmModal';
+import StatusBanner from '../../../components/common/StatusBanner';
+import {
+  BidDetailModal,
+  CompareBidsModal,
+  RequestInfoModal,
+} from './CustomerBidModals';
+import { type BidItem, toUiBidItem } from './UnlockBidsScreen';
+import SortingScreen, { SORT_OPTIONS, toApiBidSort } from './sortingScreen';
 import ProjectMoreSheet from './ProjectMoreSheet';
 
 const GREEN = '#007E3E';
@@ -146,65 +161,17 @@ export interface AMCBidItem {
   emiAvailable?: boolean;
 }
 
-const DEFAULT_SOLAR_BIDS: AMCBidItem[] = [
-  {
-    id: '1',
-    vendorName: 'SunGrid Power',
-    monogram: 'SG',
-    rating: '4.8 (126) • 8 yrs exp',
-    price: '₹2.72 L',
-    subsidyEstimate: '~₹78k subsidy est.',
-    panel: 'Adani 545W',
-    inverter: 'Growatt',
-    cable: 'Polycab',
-    warranty: '25yr warranty',
-    installTime: '3 week install',
-    emiAvailable: true,
-  },
-];
-
-const DEFAULT_AMC_BIDS: AMCBidItem[] = [
-  {
-    id: '1',
-    vendorName: 'SunGrid Power',
-    monogram: 'SG',
-    rating: '4.8 (126) • 8 yrs exp',
-    price: '₹2,000/mo',
-    fullPayment: 'Full Payment (12 mo): ₹24,000',
-    totalVisits: 7,
-    coverage: 'AC, Deep Cleaning, Filters',
-  },
-  {
-    id: '2',
-    vendorName: 'EcoSpark Energy',
-    monogram: 'ES',
-    rating: '4.5 (98) • 6 yrs exp',
-    price: '₹2,000/mo',
-    fullPayment: 'Full Payment (12 mo): ₹24,000',
-    totalVisits: 6,
-    coverage: 'AC, Solar Panel Cleaning, Maintenance',
-  },
-  {
-    id: '3',
-    vendorName: 'WaterTech Solutions',
-    monogram: 'WT',
-    rating: '4.9 (150) • 10 yrs exp',
-    price: '₹2,000/mo',
-    fullPayment: 'Full Payment (12 mo): ₹24,000',
-    totalVisits: 8,
-    coverage: 'AC, Deep Cleaning, Filters',
-  },
-];
-
 type BidsReceivedScreenProps = {
+  requirementId?: string;
+  initialSort?: CustomerBidSort;
   bids?: AMCBidItem[];
   mode?: 'solar' | 'amc';
   projectSubtitle?: string;
   onBack?: () => void;
-  onFinalize?: (bid?: AMCBidItem) => void;
-  onAskQuestion?: (bid?: AMCBidItem) => void;
+  onFinalize?: (bid?: BidItem | AMCBidItem) => void;
+  onAskQuestion?: (bid?: BidItem | AMCBidItem) => void;
   onUnlockBids?: () => void;
-  onSelectVendor?: (bid?: AMCBidItem) => void;
+  onSelectVendor?: (bid?: BidItem | AMCBidItem) => void;
   onViewProjectDetails?: () => void;
   onCancelProject?: () => void;
   onNeedHelp?: () => void;
@@ -212,9 +179,11 @@ type BidsReceivedScreenProps = {
 };
 
 export default function BidsReceivedScreen({
-  bids,
+  requirementId,
+  initialSort = 'price',
+  bids: propBids,
   mode = 'solar',
-  projectSubtitle = mode === 'amc' ? 'AMC Maintenance Plan' : 'Rooftop Solar 5kW',
+  projectSubtitle,
   onBack,
   onFinalize,
   onAskQuestion,
@@ -223,54 +192,36 @@ export default function BidsReceivedScreen({
   onViewProjectDetails,
   onCancelProject,
   onNeedHelp,
-  bidCount = 4,
+  bidCount,
 }: BidsReceivedScreenProps) {
   const insets = useSafeAreaInsets();
   const { bid_unlock_fee } = useSettings();
   const [isSortOpen, setIsSortOpen] = useState(false);
-  const [selectedSort, setSelectedSort] = useState('newest_1');
   const [isMenuOpen, setIsMenuOpen] = useState(false);
+  const [detailBid, setDetailBid] = useState<CustomerBidItem | null>(null);
 
-  const resolvedBids =
-    bids ?? (mode === 'amc' ? DEFAULT_AMC_BIDS : DEFAULT_SOLAR_BIDS);
+  const live = useRequirementBids({ requirementId, initialSort });
+  const usingApi = Boolean(requirementId);
 
-  const priceValue = (value?: string) => {
-    const numeric = Number((value ?? '').replace(/[^0-9.]/g, ''));
-    return Number.isFinite(numeric) ? numeric : Number.MAX_SAFE_INTEGER;
-  };
-  const ratingValue = (value?: string) => {
-    const numeric = parseFloat((value ?? '').replace(/[^0-9.]/g, ''));
-    return Number.isFinite(numeric) ? numeric : 0;
-  };
-  const installValue = (value?: string) => {
-    const numeric = parseInt((value ?? '').replace(/[^0-9]/g, ''), 10);
-    return Number.isFinite(numeric) ? numeric : Number.MAX_SAFE_INTEGER;
-  };
-
-  const sortedBids = (() => {
-    const list = [...resolvedBids];
-    switch (selectedSort) {
-      case 'lowest_bid':
-        return list.sort((a, b) => priceValue(a.price) - priceValue(b.price));
-      case 'highest_rated':
-        return list.sort((a, b) => ratingValue(b.rating) - ratingValue(a.rating));
-      case 'fastest_install':
-        return list.sort(
-          (a, b) => installValue(a.installTime) - installValue(b.installTime),
-        );
-      case 'recommended':
-        return list.sort(
-          (a, b) =>
-            ratingValue(b.rating) - ratingValue(a.rating) ||
-            priceValue(a.price) - priceValue(b.price),
-        );
-      default:
-        return list;
-    }
-  })();
+  const resolvedSubtitle =
+    projectSubtitle ||
+    live.requirementTitle ||
+    (mode === 'amc' ? 'AMC Maintenance Plan' : 'Solar Requirement');
 
   const currentSortLabel =
-    SORT_OPTIONS.find((o) => o.id === selectedSort)?.label || 'Newest Bids';
+    SORT_OPTIONS.find(o => o.id === live.sortBy)?.label || 'Lowest Bid';
+
+  const displayCount =
+    bidCount ?? (usingApi ? live.totalCount : (propBids?.length ?? 0));
+
+  const showLockedCard = usingApi
+    ? !live.unlocked || live.maskedCount > 0
+    : mode === 'solar' && !propBids;
+
+  const lockedCount = usingApi ? live.maskedCount : 0;
+
+  const unlockFeeText =
+    bid_unlock_fee !== null ? formatINR(bid_unlock_fee) : null;
 
   const bodyContent = (
     <>
@@ -283,6 +234,7 @@ export default function BidsReceivedScreen({
 
         <Pressable
           accessibilityRole="button"
+          accessibilityLabel="Sort bids"
           onPress={() => setIsSortOpen(true)}
           style={({ pressed }) => [styles.sortButton, pressed && styles.pressed]}
         >
@@ -291,230 +243,504 @@ export default function BidsReceivedScreen({
         </Pressable>
       </View>
 
-      {/* Bids List */}
-      <View style={styles.cardsList}>
-        {sortedBids.map((bid) => (
-          <View key={bid.id} style={styles.bidCard}>
-            <Pressable
-              accessibilityRole="button"
-              onPress={() => onSelectVendor?.(bid)}
-              style={({ pressed }) => [pressed && styles.cardPressed]}
-            >
-              {/* Vendor Row */}
-              <View style={styles.vendorRow}>
-                <View style={styles.monogram}>
-                  <Text style={styles.monogramText}>{bid.monogram}</Text>
-                </View>
+      {usingApi && live.deadlineInfo.hasDeadline ? (
+        <View style={styles.deadlinePill}>
+          <Clock size={13} color={MUTED} strokeWidth={2} />
+          <Text style={styles.deadlineText}>
+            {live.requirementStatus === 'bidding_closed' ||
+            live.deadlineInfo.isExpired
+              ? live.canFinalize
+                ? 'Bidding closed • You can still finalize a bid'
+                : 'Bidding closed'
+              : `Bidding closes in ${live.deadlineInfo.label}`}
+          </Text>
+        </View>
+      ) : null}
 
-                <View style={styles.vendorInfo}>
-                  <Text style={styles.vendorName}>{bid.vendorName}</Text>
-                  <View style={styles.ratingRow}>
-                    <Star
-                      size={14}
-                      color="#F7B53A"
-                      strokeWidth={1.5}
-                      fill="#F7B53A"
-                    />
-                    {bid.rating.includes('•') ? (
-                      <Text style={styles.ratingText}>
-                        <Text style={styles.ratingScore}>
-                          {bid.rating.split('•')[0].trim()}
-                        </Text>{' '}
-                        • {bid.rating.split('•').slice(1).join('•').trim()}
-                      </Text>
-                    ) : (
-                      <Text style={styles.ratingText}>{bid.rating}</Text>
-                    )}
-                  </View>
-                </View>
+      {live.actionError ? (
+        <StatusBanner
+          message={live.actionError}
+          variant="error"
+          onDismiss={live.clearMessages}
+        />
+      ) : null}
 
-                <Pressable
-                  accessibilityLabel="View bid details"
-                  accessibilityRole="button"
-                  onPress={() => onSelectVendor?.(bid)}
-                  style={({ pressed }) => [styles.chatButton, pressed && styles.pressed]}
-                >
-                  <ProposalDocumentIcon />
-                </Pressable>
-              </View>
+      {live.actionSuccess ? (
+        <StatusBanner
+          message={live.actionSuccess}
+          variant="success"
+          onDismiss={live.clearMessages}
+        />
+      ) : null}
 
-              {mode === 'amc' ? (
-                <>
-                  {/* Price: ₹2,000/mo */}
-                  <View style={styles.priceRow}>
-                    <Text style={styles.price}>{bid.price}</Text>
-                  </View>
+      {usingApi && live.compareIds.length > 0 ? (
+        <View style={styles.compareBar}>
+          <Text style={styles.compareBarText}>
+            {live.compareIds.length}/3 selected for comparison
+          </Text>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Compare selected bids"
+            onPress={live.openCompareModal}
+            style={styles.compareBarBtn}
+          >
+            <GitCompare size={14} color="#FFFFFF" strokeWidth={2.2} />
+            <Text style={styles.compareBarBtnText}>Compare</Text>
+          </Pressable>
+        </View>
+      ) : null}
 
-                  {/* AMC Tag Pills */}
-                  <View style={styles.pillsList}>
-                    <View style={styles.pillBadge}>
-                      <Text style={styles.pillText}>
-                        Full Payment (12 mo):{' '}
-                        <Text style={styles.pillTextBold}>₹24,000</Text>
-                      </Text>
-                    </View>
-
-                    <View style={styles.pillBadge}>
-                      <Text style={styles.pillText}>
-                        Total Visit per Year:{' '}
-                        <Text style={styles.pillTextBold}>{bid.totalVisits}</Text>
-                      </Text>
-                    </View>
-
-                    <View style={styles.pillBadge}>
-                      <Text style={styles.pillText}>
-                        Coverage:{' '}
-                        <Text style={styles.pillTextBold}>{bid.coverage}</Text>
-                      </Text>
-                    </View>
-                  </View>
-                </>
-              ) : (
-                <>
-                  {/* Price + Subsidy Row */}
-                  <View style={styles.priceRow}>
-                    <Text style={styles.price}>{bid.price}</Text>
-                    {bid.subsidyEstimate ? (
-                      <Text style={styles.subsidy}>{bid.subsidyEstimate}</Text>
-                    ) : null}
-                  </View>
-
-                  {/* Solar Spec Chips */}
-                  <View style={styles.chipsRow}>
-                    {bid.panel ? (
-                      <View style={styles.chip}>
-                        <Text style={styles.chipLabel}>Panel:</Text>
-                        <Text style={styles.chipValue}>{bid.panel}</Text>
+      {usingApi && live.loading && live.bids.length === 0 ? (
+        <View style={styles.stateBox}>
+          <ActivityIndicator size="large" color={GREEN} />
+        </View>
+      ) : usingApi && live.error && live.bids.length === 0 ? (
+        <StatusBanner
+          message={live.error}
+          variant="error"
+          onRetry={live.refetch}
+        />
+      ) : usingApi && live.bids.length === 0 ? (
+        <View style={styles.stateBox}>
+          <Text style={styles.emptyText}>No verified bids received yet.</Text>
+        </View>
+      ) : (
+        <View style={styles.cardsList}>
+          {usingApi
+            ? live.bids.map(bid => {
+                if (bid.masked) {
+                  return (
+                    <View key={bid.id} style={styles.maskedRowCard}>
+                      <View style={styles.lockIconCircle}>
+                        <Lock size={16} color="#F7B53A" strokeWidth={2} />
                       </View>
-                    ) : null}
-                    {bid.inverter ? (
-                      <View style={styles.chip}>
-                        <Text style={styles.chipLabel}>Inverter:</Text>
-                        <Text style={styles.chipValue}>{bid.inverter}</Text>
+                      <View style={styles.maskedMeta}>
+                        <Text style={styles.maskedVendorName}>
+                          {bid.rank ? `#${bid.rank} · ` : ''}
+                          {bid.vendorName}
+                        </Text>
+                        <Text style={styles.maskedHint}>
+                          Locked bid • Unlock to view price &amp; specifications
+                        </Text>
                       </View>
-                    ) : null}
-                    {bid.cable ? (
-                      <View style={styles.chip}>
-                        <Text style={styles.chipLabel}>Cable:</Text>
-                        <Text style={styles.chipValue}>{bid.cable}</Text>
-                      </View>
-                    ) : null}
-                  </View>
-
-                  {/* 3 Highlights Row */}
-                  <View style={styles.featuresRow}>
-                    <View style={styles.feature}>
-                      <ShieldCheck size={17} color={GREEN} strokeWidth={2} />
-                      <Text style={styles.featureText}>
-                        {bid.warranty || '25yr warranty'}
-                      </Text>
                     </View>
-                    <View style={styles.feature}>
-                      <Clock size={17} color={GREEN} strokeWidth={2} />
-                      <Text style={styles.featureText}>
-                        {bid.installTime || '3 week install'}
-                      </Text>
-                    </View>
-                    <View style={styles.feature}>
-                      <CreditCard size={17} color={GREEN} strokeWidth={2} />
-                      <Text style={styles.featureText}>
-                        {bid.emiAvailable === false
-                          ? 'EMI N/A'
-                          : 'EMI available'}
-                      </Text>
-                    </View>
-                  </View>
-                </>
-              )}
-            </Pressable>
+                  );
+                }
 
-            {/* Action Buttons */}
-            <View style={styles.actionsRow}>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Finalize Vendor"
-                onPress={() => onFinalize?.(bid)}
-                style={({ pressed }) => [
-                  styles.primaryButton,
-                  pressed && styles.pressed,
-                ]}
-              >
-                <Text style={styles.primaryText}>Finalize Vendor</Text>
-              </Pressable>
+                const uiBid = toUiBidItem(bid);
+                const isCompared = live.compareIds.includes(bid.id);
+                const isShortlistBusy = live.shortlistingId === bid.id;
 
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Ask a question"
-                onPress={() => onAskQuestion?.(bid)}
-                style={({ pressed }) => [
-                  styles.outlineButton,
-                  pressed && styles.pressed,
-                ]}
-              >
-                <Text style={styles.outlineText}>Ask a question</Text>
-              </Pressable>
-            </View>
-          </View>
-        ))}
-
-        {/* 3 More Bids Waiting Unlock Card (Solar flow) */}
-        {mode === 'solar' ? (
-          <View style={styles.lockedCard}>
-            <View style={styles.lockedTop}>
-              <View style={styles.lockBox}>
-                <Lock size={20} color="#F7B53A" strokeWidth={2} />
-              </View>
-              <View style={styles.lockedTextWrap}>
-                <Text style={styles.lockedTitle}>3 more bids waiting</Text>
-                <Text style={styles.lockedBody}>
-                  Unlock all bids in full detail to compare side by side
-                </Text>
-              </View>
-            </View>
-
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Unlock all bids"
-              onPress={onUnlockBids}
-              style={({ pressed }) => [
-                styles.unlockButtonWrap,
-                pressed && styles.pressed,
-              ]}
-            >
-              <View style={styles.unlockButton}>
-                <Svg
-                  width="100%"
-                  height="100%"
-                  viewBox="0 0 306 44"
-                  preserveAspectRatio="none"
-                  style={StyleSheet.absoluteFill}
-                >
-                  <Defs>
-                    <RadialGradient
-                      id="unlockGrad"
-                      cx="50%"
-                      cy="50%"
-                      rx="50%"
-                      ry="50%"
-                      fx="50%"
-                      fy="50%"
+                return (
+                  <View key={bid.id} style={styles.bidCard}>
+                    <Pressable
+                      accessibilityRole="button"
+                      onPress={() => onSelectVendor?.(uiBid)}
+                      style={({ pressed }) => [pressed && styles.cardPressed]}
                     >
-                      <Stop offset="0%" stopColor="#FFE2AB" />
-                      <Stop offset="100%" stopColor="#F7B53A" />
-                    </RadialGradient>
-                  </Defs>
-                  <Rect width="306" height="44" fill="url(#unlockGrad)" />
-                </Svg>
-                <Text style={styles.unlockText}>
-                  {bid_unlock_fee !== null
-                    ? `Unlock all bids • ${formatINR(bid_unlock_fee)}`
-                    : 'Unlock all bids'}
-                </Text>
+                      {/* Vendor Row */}
+                      <View style={styles.vendorRow}>
+                        <View style={styles.monogram}>
+                          <Text style={styles.monogramText}>{bid.monogram}</Text>
+                        </View>
+
+                        <View style={styles.vendorInfo}>
+                          <Text style={styles.vendorName}>
+                            {bid.vendorName}
+                          </Text>
+                          <View style={styles.ratingRow}>
+                            <Star
+                              size={14}
+                              color="#F7B53A"
+                              strokeWidth={1.5}
+                              fill="#F7B53A"
+                            />
+                            <Text style={styles.ratingText}>
+                              <Text style={styles.ratingScore}>
+                                {bid.rating ?? '—'}
+                                {bid.reviewsCount !== null
+                                  ? ` (${bid.reviewsCount})`
+                                  : ''}
+                              </Text>
+                              {bid.experienceYears !== null
+                                ? ` • ${bid.experienceYears} yrs exp`
+                                : ''}
+                            </Text>
+                          </View>
+                        </View>
+
+                        <Pressable
+                          accessibilityLabel={
+                            bid.shortlisted
+                              ? 'Remove shortlist'
+                              : 'Shortlist bid'
+                          }
+                          accessibilityRole="button"
+                          disabled={isShortlistBusy}
+                          onPress={() => live.toggleShortlist(bid)}
+                          style={styles.iconActionBtn}
+                        >
+                          {isShortlistBusy ? (
+                            <ActivityIndicator size="small" color={GREEN} />
+                          ) : (
+                            <Bookmark
+                              size={16}
+                              color={bid.shortlisted ? GREEN : MUTED}
+                              fill={bid.shortlisted ? GREEN : 'none'}
+                              strokeWidth={2}
+                            />
+                          )}
+                        </Pressable>
+
+                        <Pressable
+                          accessibilityLabel="View bid details"
+                          accessibilityRole="button"
+                          onPress={() => setDetailBid(bid)}
+                          style={({ pressed }) => [
+                            styles.chatButton,
+                            pressed && styles.pressed,
+                          ]}
+                        >
+                          <ProposalDocumentIcon />
+                        </Pressable>
+                      </View>
+
+                      {bid.isAmc || mode === 'amc' ? (
+                        <>
+                          <View style={styles.priceRow}>
+                            <Text style={styles.price}>
+                              {bid.formattedPrice || bid.monthlyPayment || '—'}
+                            </Text>
+                          </View>
+                          <View style={styles.pillsList}>
+                            {bid.fullPayment ? (
+                              <View style={styles.pillBadge}>
+                                <Text style={styles.pillText}>
+                                  Full Payment:{' '}
+                                  <Text style={styles.pillTextBold}>
+                                    {bid.fullPayment}
+                                  </Text>
+                                </Text>
+                              </View>
+                            ) : null}
+                            {bid.totalVisits !== null ? (
+                              <View style={styles.pillBadge}>
+                                <Text style={styles.pillText}>
+                                  Total Visit per Year:{' '}
+                                  <Text style={styles.pillTextBold}>
+                                    {String(bid.totalVisits)}
+                                  </Text>
+                                </Text>
+                              </View>
+                            ) : null}
+                            {bid.coverage ? (
+                              <View style={styles.pillBadge}>
+                                <Text style={styles.pillText}>
+                                  Coverage:{' '}
+                                  <Text style={styles.pillTextBold}>
+                                    {bid.coverage}
+                                  </Text>
+                                </Text>
+                              </View>
+                            ) : null}
+                          </View>
+                        </>
+                      ) : (
+                        <>
+                          <View style={styles.priceRow}>
+                            <Text style={styles.price}>
+                              {bid.formattedPrice || '—'}
+                            </Text>
+                            {bid.formattedSubsidy ? (
+                              <Text style={styles.subsidy}>
+                                {bid.formattedSubsidy}
+                              </Text>
+                            ) : null}
+                          </View>
+
+                          <View style={styles.chipsRow}>
+                            {bid.panelBrand ? (
+                              <View style={styles.chip}>
+                                <Text style={styles.chipLabel}>Panel:</Text>
+                                <Text style={styles.chipValue}>
+                                  {bid.panelBrand}
+                                </Text>
+                              </View>
+                            ) : null}
+                            {bid.inverterBrand ? (
+                              <View style={styles.chip}>
+                                <Text style={styles.chipLabel}>Inverter:</Text>
+                                <Text style={styles.chipValue}>
+                                  {bid.inverterBrand}
+                                </Text>
+                              </View>
+                            ) : null}
+                            {bid.cableBrand ? (
+                              <View style={styles.chip}>
+                                <Text style={styles.chipLabel}>Cable:</Text>
+                                <Text style={styles.chipValue}>
+                                  {bid.cableBrand}
+                                </Text>
+                              </View>
+                            ) : null}
+                          </View>
+
+                          <View style={styles.featuresRow}>
+                            <View style={styles.feature}>
+                              <ShieldCheck
+                                size={17}
+                                color={GREEN}
+                                strokeWidth={2}
+                              />
+                              <Text style={styles.featureText}>
+                                {bid.warrantyLabel || '—'}
+                              </Text>
+                            </View>
+                            <View style={styles.feature}>
+                              <Clock size={17} color={GREEN} strokeWidth={2} />
+                              <Text style={styles.featureText}>
+                                {bid.installTimeLabel || '—'}
+                              </Text>
+                            </View>
+                            <View style={styles.feature}>
+                              <CreditCard
+                                size={17}
+                                color={GREEN}
+                                strokeWidth={2}
+                              />
+                              <Text style={styles.featureText}>
+                                {bid.financingAssist === null
+                                  ? '—'
+                                  : bid.financingAssist
+                                    ? 'EMI available'
+                                    : 'EMI N/A'}
+                              </Text>
+                            </View>
+                          </View>
+                        </>
+                      )}
+                    </Pressable>
+
+                    <View style={styles.utilityRow}>
+                      <Pressable
+                        accessibilityRole="checkbox"
+                        accessibilityState={{ checked: isCompared }}
+                        accessibilityLabel={`Compare ${bid.vendorName}`}
+                        onPress={() => live.toggleCompare(bid)}
+                        style={[
+                          styles.utilityChip,
+                          isCompared && styles.utilityChipActive,
+                        ]}
+                      >
+                        <GitCompare
+                          size={12}
+                          color={isCompared ? GREEN : MUTED}
+                          strokeWidth={2}
+                        />
+                        <Text
+                          style={[
+                            styles.utilityChipText,
+                            isCompared && styles.utilityChipTextActive,
+                          ]}
+                        >
+                          {isCompared ? 'Compared' : 'Compare'}
+                        </Text>
+                      </Pressable>
+
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={`Reject ${bid.vendorName}`}
+                        onPress={() => live.openRejectConfirm(bid)}
+                        style={styles.utilityChipDanger}
+                      >
+                        <XCircle size={12} color="#B91C1C" strokeWidth={2} />
+                        <Text style={styles.utilityChipDangerText}>Reject</Text>
+                      </Pressable>
+                    </View>
+
+                    {/* Action Buttons */}
+                    <View style={styles.actionsRow}>
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel="Finalize Vendor"
+                        accessibilityState={{ disabled: !live.canFinalize }}
+                        disabled={!live.canFinalize}
+                        onPress={() => onFinalize?.(uiBid)}
+                        style={({ pressed }) => [
+                          styles.primaryButton,
+                          !live.canFinalize && styles.buttonDisabled,
+                          pressed && live.canFinalize && styles.pressed,
+                        ]}
+                      >
+                        <Text style={styles.primaryText}>Finalize Vendor</Text>
+                      </Pressable>
+
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel="Ask a question"
+                        onPress={() => live.openRequestInfo(bid)}
+                        style={({ pressed }) => [
+                          styles.outlineButton,
+                          pressed && styles.pressed,
+                        ]}
+                      >
+                        <Text style={styles.outlineText}>Ask a question</Text>
+                      </Pressable>
+                    </View>
+                  </View>
+                );
+              })
+            : (propBids ?? []).map(bid => (
+                <View key={bid.id} style={styles.bidCard}>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => onSelectVendor?.(bid)}
+                    style={({ pressed }) => [pressed && styles.cardPressed]}
+                  >
+                    <View style={styles.vendorRow}>
+                      <View style={styles.monogram}>
+                        <Text style={styles.monogramText}>{bid.monogram}</Text>
+                      </View>
+                      <View style={styles.vendorInfo}>
+                        <Text style={styles.vendorName}>{bid.vendorName}</Text>
+                        <View style={styles.ratingRow}>
+                          <Star
+                            size={14}
+                            color="#F7B53A"
+                            strokeWidth={1.5}
+                            fill="#F7B53A"
+                          />
+                          <Text style={styles.ratingText}>{bid.rating}</Text>
+                        </View>
+                      </View>
+                      <Pressable
+                        accessibilityLabel="View bid details"
+                        accessibilityRole="button"
+                        onPress={() => onSelectVendor?.(bid)}
+                        style={({ pressed }) => [
+                          styles.chatButton,
+                          pressed && styles.pressed,
+                        ]}
+                      >
+                        <ProposalDocumentIcon />
+                      </Pressable>
+                    </View>
+
+                    <View style={styles.priceRow}>
+                      <Text style={styles.price}>{bid.price}</Text>
+                      {bid.subsidyEstimate ? (
+                        <Text style={styles.subsidy}>
+                          {bid.subsidyEstimate}
+                        </Text>
+                      ) : null}
+                    </View>
+                  </Pressable>
+
+                  <View style={styles.actionsRow}>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="Finalize Vendor"
+                      onPress={() => onFinalize?.(bid)}
+                      style={({ pressed }) => [
+                        styles.primaryButton,
+                        pressed && styles.pressed,
+                      ]}
+                    >
+                      <Text style={styles.primaryText}>Finalize Vendor</Text>
+                    </Pressable>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="Ask a question"
+                      onPress={() => onAskQuestion?.(bid)}
+                      style={({ pressed }) => [
+                        styles.outlineButton,
+                        pressed && styles.pressed,
+                      ]}
+                    >
+                      <Text style={styles.outlineText}>Ask a question</Text>
+                    </Pressable>
+                  </View>
+                </View>
+              ))}
+
+          {/* Locked Bids Card */}
+          {showLockedCard ? (
+            <View style={styles.lockedCard}>
+              <View style={styles.lockedTop}>
+                <View style={styles.lockBox}>
+                  <Lock size={20} color="#F7B53A" strokeWidth={2} />
+                </View>
+                <View style={styles.lockedTextWrap}>
+                  <Text style={styles.lockedTitle}>
+                    {lockedCount > 0
+                      ? `${lockedCount} more bid${lockedCount === 1 ? '' : 's'} waiting`
+                      : 'More bids waiting'}
+                  </Text>
+                  <Text style={styles.lockedBody}>
+                    Unlock all bids in full detail to compare side by side
+                  </Text>
+                </View>
               </View>
-            </Pressable>
-          </View>
-        ) : null}
-      </View>
+
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Unlock all bids"
+                accessibilityState={{
+                  disabled: live.unlocking,
+                  busy: live.unlocking,
+                }}
+                disabled={live.unlocking}
+                onPress={() => {
+                  if (usingApi) {
+                    live.openUnlockConfirm();
+                  } else {
+                    onUnlockBids?.();
+                  }
+                }}
+                style={({ pressed }) => [
+                  styles.unlockButtonWrap,
+                  pressed && styles.pressed,
+                ]}
+              >
+                <View style={styles.unlockButton}>
+                  <Svg
+                    width="100%"
+                    height="100%"
+                    viewBox="0 0 306 44"
+                    preserveAspectRatio="none"
+                    style={StyleSheet.absoluteFill}
+                  >
+                    <Defs>
+                      <RadialGradient
+                        id="unlockGrad"
+                        cx="50%"
+                        cy="50%"
+                        rx="50%"
+                        ry="50%"
+                        fx="50%"
+                        fy="50%"
+                      >
+                        <Stop offset="0%" stopColor="#FFE2AB" />
+                        <Stop offset="100%" stopColor="#F7B53A" />
+                      </RadialGradient>
+                    </Defs>
+                    <Rect width="306" height="44" fill="url(#unlockGrad)" />
+                  </Svg>
+                  {live.unlocking ? (
+                    <ActivityIndicator size="small" color={DARK_TEXT} />
+                  ) : (
+                    <Text style={styles.unlockText}>
+                      {unlockFeeText
+                        ? `Unlock all bids • ${unlockFeeText}`
+                        : 'Unlock all bids'}
+                    </Text>
+                  )}
+                </View>
+              </Pressable>
+            </View>
+          ) : null}
+        </View>
+      )}
     </>
   );
 
@@ -535,8 +761,10 @@ export default function BidsReceivedScreen({
         </Pressable>
 
         <View style={styles.headerText}>
-          <Text style={styles.headerTitle}>Bids Received • {bidCount}</Text>
-          <Text style={styles.headerSubtitle}>{projectSubtitle}</Text>
+          <Text style={styles.headerTitle}>
+            Bids Received • {displayCount}
+          </Text>
+          <Text style={styles.headerSubtitle}>{resolvedSubtitle}</Text>
         </View>
 
         <Pressable
@@ -550,34 +778,38 @@ export default function BidsReceivedScreen({
         </Pressable>
       </View>
 
-      {mode === 'solar' ? (
-        <View
-          style={[
-            styles.solarWrap,
-            { paddingBottom: Math.max(insets.bottom, 10) + 6 },
-          ]}
-        >
-          {bodyContent}
-        </View>
-      ) : (
-        <ScrollView
-          style={styles.scroll}
-          contentContainerStyle={[
-            styles.scrollContent,
-            { paddingBottom: insets.bottom + 24 },
-          ]}
-          showsVerticalScrollIndicator={false}
-        >
-          {bodyContent}
-        </ScrollView>
-      )}
+      <ScrollView
+        style={styles.scroll}
+        contentContainerStyle={[
+          styles.scrollContent,
+          { paddingBottom: insets.bottom + 24 },
+        ]}
+        refreshControl={
+          usingApi ? (
+            <RefreshControl
+              refreshing={live.refreshing}
+              onRefresh={live.refresh}
+              colors={[GREEN]}
+              tintColor={GREEN}
+            />
+          ) : undefined
+        }
+        showsVerticalScrollIndicator={false}
+      >
+        {bodyContent}
+      </ScrollView>
 
       {/* Sort By Bottom Sheet */}
       <SortingScreen
         visible={isSortOpen}
-        selectedOption={selectedSort}
+        selectedOption={live.sortBy}
         onClose={() => setIsSortOpen(false)}
-        onContinue={(opt) => setSelectedSort(opt)}
+        onContinue={opt => {
+          const mapped = toApiBidSort(opt);
+          if (mapped) {
+            live.setSortBy(mapped);
+          }
+        }}
       />
 
       {/* 3-Dot Options Bottom Sheet */}
@@ -588,6 +820,63 @@ export default function BidsReceivedScreen({
         onCancelProject={onCancelProject}
         onNeedHelp={onNeedHelp}
         showHomeIndicator={false}
+      />
+
+      {/* Unlock Confirmation Modal */}
+      <ConfirmModal
+        visible={live.unlockConfirmOpen}
+        title="Unlock All Bids"
+        message={
+          unlockFeeText
+            ? `Unlock all remaining bids for ${unlockFeeText}?`
+            : 'Unlock all remaining bids in full detail?'
+        }
+        confirmLabel={
+          unlockFeeText ? `Unlock • ${unlockFeeText}` : 'Unlock Bids'
+        }
+        loading={live.unlocking}
+        onConfirm={live.confirmUnlock}
+        onCancel={live.closeUnlockConfirm}
+      />
+
+      {/* Reject Confirmation Modal */}
+      <ConfirmModal
+        visible={Boolean(live.rejectTarget)}
+        title="Reject Bid"
+        message={`Reject the bid from ${live.rejectTarget?.vendorName || 'this vendor'}? It will be removed from your live bids list.`}
+        confirmLabel="Reject Bid"
+        destructive
+        loading={live.rejecting}
+        onConfirm={live.confirmReject}
+        onCancel={live.closeRejectConfirm}
+      />
+
+      {/* Request Info Modal */}
+      <RequestInfoModal
+        visible={Boolean(live.infoTarget)}
+        bid={live.infoTarget}
+        sending={live.sendingInfo}
+        onClose={live.closeRequestInfo}
+        onSubmit={live.submitRequestInfo}
+      />
+
+      {/* Bid Detail & Documents Modal */}
+      <BidDetailModal
+        visible={Boolean(detailBid)}
+        bid={detailBid}
+        canFinalize={live.canFinalize}
+        onClose={() => setDetailBid(null)}
+        onViewVendorProfile={b => onSelectVendor?.(toUiBidItem(b))}
+        onFinalize={b => onFinalize?.(toUiBidItem(b))}
+      />
+
+      {/* Side-by-Side Compare Modal */}
+      <CompareBidsModal
+        visible={live.compareModalOpen}
+        bids={live.compareBids}
+        canFinalize={live.canFinalize}
+        onClose={live.closeCompareModal}
+        onFinalize={b => onFinalize?.(toUiBidItem(b))}
       />
     </View>
   );
@@ -1006,5 +1295,150 @@ const styles = StyleSheet.create({
     lineHeight: 16,
     letterSpacing: 0,
     includeFontPadding: false,
+  },
+  buttonDisabled: {
+    opacity: 0.5,
+  },
+  stateBox: {
+    paddingVertical: 40,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  emptyText: {
+    fontSize: 14,
+    color: MUTED,
+    textAlign: 'center',
+  },
+  deadlinePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    alignSelf: 'flex-start',
+    backgroundColor: '#F3F4F6',
+    borderRadius: 100,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+  },
+  deadlineText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: DARK_TEXT,
+  },
+  compareBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: '#ECFDF5',
+    borderWidth: 1,
+    borderColor: '#A7F3D0',
+    borderRadius: 14,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+  },
+  compareBarText: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: GREEN,
+  },
+  compareBarBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: GREEN,
+    borderRadius: 100,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+  },
+  compareBarBtnText: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  maskedRowCard: {
+    width: '100%',
+    maxWidth: 342,
+    alignSelf: 'center',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: '#E5E5E5',
+    padding: 16,
+  },
+  lockIconCircle: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: '#F5BF5A24',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  maskedMeta: {
+    flex: 1,
+    gap: 3,
+  },
+  maskedVendorName: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: DARK_TEXT,
+  },
+  maskedHint: {
+    fontSize: 12,
+    color: MUTED,
+  },
+  iconActionBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: '#F4F5F2',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  utilityRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  utilityChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 100,
+    borderWidth: 1,
+    borderColor: '#E5E5E5',
+    backgroundColor: '#FFFFFF',
+  },
+  utilityChipActive: {
+    borderColor: GREEN,
+    backgroundColor: '#ECFDF5',
+  },
+  utilityChipText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: MUTED,
+  },
+  utilityChipTextActive: {
+    color: GREEN,
+  },
+  utilityChipDanger: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 100,
+    borderWidth: 1,
+    borderColor: '#FECACA',
+    backgroundColor: '#FEF2F2',
+  },
+  utilityChipDangerText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: '#B91C1C',
   },
 });

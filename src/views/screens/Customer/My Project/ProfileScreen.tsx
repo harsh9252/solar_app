@@ -1,8 +1,9 @@
-import React from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  Image,
+  ActivityIndicator,
   Platform,
   Pressable,
+  RefreshControl,
   ScrollView,
   StatusBar,
   StyleSheet,
@@ -20,6 +21,20 @@ import {
   Zap,
 } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import {
+  CustomerBidItem,
+  CustomerVendorProfile,
+  CustomerVendorReview,
+  getCustomerBidErrorMessage,
+  getVendorProfile,
+  getVendorReviews,
+  requestInfo,
+} from '../../../../api/bids';
+import { useMutation } from '../../../../hooks/useMutation';
+import { formatDate } from '../../../../utils/format';
+import AuthImage from '../../../components/common/AuthImage';
+import StatusBanner from '../../../components/common/StatusBanner';
+import { RequestInfoModal } from './CustomerBidModals';
 import { BidItem } from './UnlockBidsScreen';
 
 const GREEN = '#007E3E';
@@ -73,54 +88,9 @@ export type ReviewItem = {
   comment: string;
 };
 
-const DEFAULT_REVIEWS: ReviewItem[] = [
-  {
-    id: '1',
-    name: 'Priya S.',
-    initials: 'PS',
-    timeAgo: '2 days ago',
-    rating: 5,
-    comment:
-      'Excellent work, completed on time and within budget. Communication was clear and the final result exceeded expectations.',
-  },
-  {
-    id: '2',
-    name: 'Marcus K.',
-    initials: 'MK',
-    timeAgo: '1 week ago',
-    rating: 4,
-    comment:
-      'Great attention to detail. The team was responsive and the handoff was smooth. Would definitely recommend.',
-  },
-  {
-    id: '3',
-    name: 'Aisha R.',
-    initials: 'AR',
-    timeAgo: '3 weeks ago',
-    rating: 5,
-    comment:
-      'Fast turnaround and high-quality output. The vendor was proactive about changes and delivered exactly what we needed.',
-  },
-];
-
-const GALLERY_IMAGES = [
-  'https://images.unsplash.com/photo-1509391365360-2e959784a276?w=400&q=80',
-  'https://images.unsplash.com/photo-1613665813446-82a78c468a1d?w=400&q=80',
-  'https://images.unsplash.com/photo-1745187946672-2c1d8cf26a2b?w=400&q=80',
-  'https://images.unsplash.com/photo-1508873696983-2df5293cb32f?w=400&q=80',
-  'https://images.unsplash.com/photo-1497435334941-8c899ee9e8e9?w=400&q=80',
-];
-
-const RATING_BREAKDOWN = [
-  { stars: 5, pct: '85%', widthPct: 85 },
-  { stars: 4, pct: '12%', widthPct: 12 },
-  { stars: 3, pct: '3%', widthPct: 3 },
-  { stars: 2, pct: '0%', widthPct: 0 },
-  { stars: 1, pct: '0%', widthPct: 0 },
-];
-
 type ProfileScreenProps = {
   vendor?: BidItem | null;
+  vendorId?: string;
   onBack?: () => void;
   onShare?: () => void;
   onRaiseQuestion?: () => void;
@@ -129,18 +99,181 @@ type ProfileScreenProps = {
 
 export default function ProfileScreen({
   vendor,
+  vendorId: propVendorId,
   onBack,
   onShare,
   onRaiseQuestion,
   onFinalize,
 }: ProfileScreenProps) {
   const insets = useSafeAreaInsets();
+  const resolvedVendorId = propVendorId || vendor?.vendorId || '';
 
-  const vendorName = vendor?.vendorName || 'SunGrid Power';
-  const monogram = vendor?.monogram || 'SG';
-  const rating = vendor?.rating || 4.8;
-  const reviewCount = vendor?.reviewsCount || 126;
-  const experienceYears = vendor?.experienceYears || 8;
+  const [profile, setProfile] = useState<CustomerVendorProfile | null>(null);
+  const [reviews, setReviews] = useState<CustomerVendorReview[]>([]);
+  const [reviewsAvg, setReviewsAvg] = useState<number | null>(null);
+  const [reviewsTotal, setReviewsTotal] = useState<number | null>(null);
+  const [loading, setLoading] = useState<boolean>(Boolean(resolvedVendorId));
+  const [refreshing, setRefreshing] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [infoOpen, setInfoOpen] = useState(false);
+  const [infoSuccess, setInfoSuccess] = useState<string | null>(null);
+  const [infoError, setInfoError] = useState<string | null>(null);
+  const [showAllReviews, setShowAllReviews] = useState(false);
+
+  const loadVendorData = useCallback(
+    async (isRefresh = false, signal?: AbortSignal) => {
+      if (!resolvedVendorId) {
+        setLoading(false);
+        return;
+      }
+      if (isRefresh) {
+        setRefreshing(true);
+      } else {
+        setLoading(true);
+      }
+      setError(null);
+      try {
+        const [profRes, revRes] = await Promise.all([
+          getVendorProfile(resolvedVendorId, signal),
+          getVendorReviews(resolvedVendorId, signal).catch(() => null),
+        ]);
+        if (!signal?.aborted) {
+          setProfile(profRes);
+          if (revRes) {
+            setReviews(revRes.reviews);
+            setReviewsAvg(revRes.averageRating);
+            setReviewsTotal(revRes.totalReviews);
+          }
+        }
+      } catch (err) {
+        if (!signal?.aborted) {
+          setError(getCustomerBidErrorMessage(err));
+        }
+      } finally {
+        if (!signal?.aborted) {
+          setLoading(false);
+          setRefreshing(false);
+        }
+      }
+    },
+    [resolvedVendorId],
+  );
+
+  useEffect(() => {
+    const controller = new AbortController();
+    loadVendorData(false, controller.signal);
+    return () => controller.abort();
+  }, [loadVendorData]);
+
+  const infoMutation = useMutation(
+    async (message: string) => {
+      if (!vendor?.id) {
+        throw new Error('Select a bid to send a question.');
+      }
+      return requestInfo(vendor.id, message);
+    },
+    {
+      onSuccess: () => {
+        setInfoOpen(false);
+        setInfoError(null);
+        setInfoSuccess('Question sent to vendor.');
+      },
+      onError: err => {
+        setInfoError(getCustomerBidErrorMessage(err));
+      },
+    },
+  );
+
+  const vendorName =
+    profile?.vendorName || vendor?.vendorName || 'Vendor Profile';
+  const monogram = profile?.monogram || vendor?.monogram || 'V';
+  const rating =
+    reviewsAvg ?? profile?.rating ?? vendor?.rating ?? 0;
+  const reviewCount =
+    reviewsTotal ?? profile?.reviewsCount ?? vendor?.reviewsCount ?? 0;
+  const experienceYears =
+    profile?.experienceYears ?? vendor?.experienceYears ?? null;
+  const completedProjects =
+    profile?.completedProjects ?? vendor?.completedProjects ?? null;
+  const financeOpen =
+    profile?.financingAssist !== undefined && profile?.financingAssist !== null
+      ? profile.financingAssist
+      : vendor?.emiAvailable;
+  const locationText =
+    profile?.location ||
+    profile?.address ||
+    [profile?.city, profile?.state].filter(Boolean).join(', ') ||
+    '';
+
+  const ratingBreakdown = useMemo(() => {
+    const total = reviews.length;
+    return [5, 4, 3, 2, 1].map(stars => {
+      if (total === 0) {
+        return { stars, pct: '0%', widthPct: 0 };
+      }
+      const count = reviews.filter(r => Math.round(r.rating) === stars).length;
+      const pctNum = Math.round((count / total) * 100);
+      return { stars, pct: `${pctNum}%`, widthPct: pctNum };
+    });
+  }, [reviews]);
+
+  const visibleReviews = showAllReviews ? reviews : reviews.slice(0, 3);
+
+  const modalBidRef = useMemo<CustomerBidItem | null>(
+    () =>
+      vendor
+        ? {
+            id: vendor.id,
+            requirementId: vendor.requirementId ?? '',
+            vendorId: resolvedVendorId,
+            rank: vendor.rank ?? null,
+            masked: false,
+            shortlisted: Boolean(vendor.shortlisted),
+            rejected: false,
+            vendorName,
+            monogram,
+            rating,
+            reviewsCount: reviewCount,
+            completedProjects,
+            experienceYears,
+            totalPrice: vendor.totalPrice ?? null,
+            formattedPrice: vendor.price || null,
+            subsidyEstimate: null,
+            formattedSubsidy: vendor.subsidyEstimate || null,
+            paymentTerms: vendor.paymentTerms ?? null,
+            warranty: vendor.warrantyDetail ?? null,
+            warrantyLabel: vendor.warranty || null,
+            installTimelineDays: null,
+            installTimeLabel: vendor.installTime || null,
+            panelBrand: vendor.panel || null,
+            inverterBrand: vendor.inverter || null,
+            cableBrand: vendor.cable || null,
+            batteryBrand: vendor.battery ?? null,
+            specs: vendor.specs ?? null,
+            financingAssist: vendor.emiAvailable ?? null,
+            items: vendor.items ?? [],
+            documents: vendor.documents ?? [],
+            isAmc: false,
+            monthlyPayment: null,
+            fullPayment: null,
+            totalVisits: null,
+            coverage: null,
+            status: 'live',
+            createdAt: null,
+            updatedAt: null,
+          }
+        : null,
+    [
+      completedProjects,
+      experienceYears,
+      monogram,
+      rating,
+      resolvedVendorId,
+      reviewCount,
+      vendor,
+      vendorName,
+    ],
+  );
 
   return (
     <View style={styles.root}>
@@ -152,6 +285,16 @@ export default function ProfileScreen({
           styles.scrollContent,
           { paddingBottom: insets.bottom + 90 },
         ]}
+        refreshControl={
+          resolvedVendorId ? (
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={() => loadVendorData(true)}
+              colors={[GREEN]}
+              tintColor={GREEN}
+            />
+          ) : undefined
+        }
         showsVerticalScrollIndicator={false}
       >
         {/* Dark Hero Header */}
@@ -193,86 +336,120 @@ export default function ProfileScreen({
           {/* Vendor Name + Verified Badge */}
           <View style={styles.nameRow}>
             <Text style={styles.vendorName}>{vendorName}</Text>
-            <View style={styles.verifiedBadge}>
-              <Check size={11} color="#FFFFFF" strokeWidth={3} />
-              <Text style={styles.verifiedText}>VERIFIED</Text>
-            </View>
+            {profile?.verified !== false ? (
+              <View style={styles.verifiedBadge}>
+                <Check size={11} color="#FFFFFF" strokeWidth={3} />
+                <Text style={styles.verifiedText}>VERIFIED</Text>
+              </View>
+            ) : null}
           </View>
 
           {/* Location */}
-          <View style={styles.locationRow}>
-            <MapPin size={12} color="#007E3E" strokeWidth={2} />
-            <Text style={styles.locationText}>Mumbai, Maharashtra</Text>
-          </View>
+          {locationText ? (
+            <View style={styles.locationRow}>
+              <MapPin size={12} color="#007E3E" strokeWidth={2} />
+              <Text style={styles.locationText}>{locationText}</Text>
+            </View>
+          ) : null}
 
           {/* Rating Pill */}
           <View style={styles.ratingPill}>
             <Star size={14} color={GOLD} fill={GOLD} strokeWidth={2} />
-            <Text style={styles.ratingScore}>{rating}</Text>
+            <Text style={styles.ratingScore}>
+              {rating > 0 ? rating.toFixed(1) : '—'}
+            </Text>
             <Text style={styles.ratingCount}>({reviewCount} reviews)</Text>
           </View>
         </View>
 
         {/* Content Body */}
         <View style={styles.body}>
+          {loading && !profile ? (
+            <View style={styles.loadingBox}>
+              <ActivityIndicator size="large" color={GREEN} />
+            </View>
+          ) : null}
+
+          {error ? (
+            <StatusBanner
+              message={error}
+              variant="error"
+              onRetry={() => loadVendorData(false)}
+            />
+          ) : null}
+
+          {infoSuccess ? (
+            <StatusBanner
+              message={infoSuccess}
+              variant="success"
+              onDismiss={() => setInfoSuccess(null)}
+            />
+          ) : null}
+
           {/* 3 Metric Cards */}
           <View style={styles.metricsRow}>
             <View style={styles.metricCard}>
               <Award size={20} color={GREEN} strokeWidth={2.2} />
-              <Text style={styles.metricValue}>{experienceYears}+ Yrs</Text>
+              <Text style={styles.metricValue}>
+                {experienceYears !== null ? `${experienceYears}+ Yrs` : '—'}
+              </Text>
               <Text style={styles.metricLabel}>Experience</Text>
             </View>
 
             <View style={styles.metricCard}>
               <Zap size={20} color={GOLD} strokeWidth={2.2} />
-              <Text style={styles.metricValue}>340+</Text>
+              <Text style={styles.metricValue}>
+                {completedProjects !== null ? `${completedProjects}` : '—'}
+              </Text>
               <Text style={styles.metricLabel}>Projects Done</Text>
             </View>
 
             <View style={styles.metricCard}>
               <Shield size={20} color={NAVY} strokeWidth={2.2} />
-              <Text style={styles.metricValue}>Yes</Text>
+              <Text style={styles.metricValue}>
+                {financeOpen === undefined || financeOpen === null
+                  ? '—'
+                  : financeOpen
+                    ? 'Yes'
+                    : 'No'}
+              </Text>
               <Text style={styles.metricLabel}>Finance Open</Text>
             </View>
           </View>
 
           {/* Certifications Card */}
-          <View style={styles.card}>
-            <Text style={styles.sectionTitle}>CERTIFICATIONS</Text>
-            <View style={styles.certPillsRow}>
-              <View style={styles.certPill}>
-                <View style={styles.certDot} />
-                <Text style={styles.certText}>MNRE Certified</Text>
-              </View>
-
-              <View style={styles.certPill}>
-                <View style={styles.certDot} />
-                <Text style={styles.certText}>ISO 9001</Text>
-              </View>
-
-              <View style={styles.certPill}>
-                <View style={styles.certDot} />
-                <Text style={styles.certText}>ZBE Verified</Text>
+          {profile?.certifications && profile.certifications.length > 0 ? (
+            <View style={styles.card}>
+              <Text style={styles.sectionTitle}>CERTIFICATIONS</Text>
+              <View style={styles.certPillsRow}>
+                {profile.certifications.map(cert => (
+                  <View key={cert} style={styles.certPill}>
+                    <View style={styles.certDot} />
+                    <Text style={styles.certText}>{cert}</Text>
+                  </View>
+                ))}
               </View>
             </View>
-          </View>
+          ) : null}
 
           {/* Customer Reviews & Breakdown Card */}
           <View style={styles.card}>
             <View style={styles.cardHeaderRow}>
               <Text style={styles.sectionTitle}>CUSTOMER REVIEWS</Text>
-              <Text style={styles.reviewScoreHeader}>4.8 / 5</Text>
+              <Text style={styles.reviewScoreHeader}>
+                {rating > 0 ? `${rating.toFixed(1)} / 5` : 'No ratings yet'}
+              </Text>
             </View>
 
             <Text style={styles.ratingBreakdownSubtitle}>Rating Breakdown</Text>
 
             {/* Progress Bars for Stars */}
             <View style={styles.breakdownList}>
-              {RATING_BREAKDOWN.map((item) => (
+              {ratingBreakdown.map(item => (
                 <View key={item.stars} style={styles.breakdownRow}>
                   <Text style={styles.starLabel}>{item.stars} star</Text>
                   <View style={styles.miniStarsRow}>
-                    {[1, 2, 3, 4, 5].map((s) => (
+                    {[1, 2, 3, 4, 5].map(s => (
                       <Star
                         key={s}
                         size={14}
@@ -299,82 +476,105 @@ export default function ProfileScreen({
 
             {/* Individual Reviews Section */}
             <View style={styles.reviewListHeader}>
-              <Text style={styles.reviewsTitle}>REVIEWS ({reviewCount + 2})</Text>
-              <Pressable hitSlop={8}>
-                <Text style={styles.seeAllText}>See all</Text>
-              </Pressable>
-            </View>
-
-            <View style={styles.reviewsWrapper}>
-              {DEFAULT_REVIEWS.map((rev) => (
-                <View key={rev.id} style={styles.reviewItemCard}>
-                  <View style={styles.reviewItemTop}>
-                    <View style={styles.reviewerAvatar}>
-                      <Text style={styles.reviewerInitials}>{rev.initials}</Text>
-                    </View>
-
-                    <View style={styles.reviewerInfo}>
-                      <Text style={styles.reviewerName}>{rev.name}</Text>
-                      <Text style={styles.reviewTime}>{rev.timeAgo}</Text>
-                    </View>
-
-                    <View style={styles.reviewStars}>
-                      {[1, 2, 3, 4, 5].map((s) => (
-                        <Star
-                          key={s}
-                          size={14}
-                          color={s <= rev.rating ? GOLD : '#D1D5DB'}
-                          fill={s <= rev.rating ? GOLD : '#D1D5DB'}
-                          strokeWidth={1}
-                        />
-                      ))}
-                    </View>
-                  </View>
-
-                  <Text style={styles.reviewComment}>
-                    &ldquo;{rev.comment}&rdquo;
+              <Text style={styles.reviewsTitle}>
+                REVIEWS ({reviewCount})
+              </Text>
+              {reviews.length > 3 ? (
+                <Pressable
+                  hitSlop={8}
+                  onPress={() => setShowAllReviews(prev => !prev)}
+                >
+                  <Text style={styles.seeAllText}>
+                    {showAllReviews ? 'Show less' : 'See all'}
                   </Text>
-                </View>
-              ))}
+                </Pressable>
+              ) : null}
             </View>
+
+            {visibleReviews.length === 0 ? (
+              <Text style={styles.emptyReviewsText}>No reviews yet.</Text>
+            ) : (
+              <View style={styles.reviewsWrapper}>
+                {visibleReviews.map(rev => (
+                  <View key={rev.id} style={styles.reviewItemCard}>
+                    <View style={styles.reviewItemTop}>
+                      <View style={styles.reviewerAvatar}>
+                        <Text style={styles.reviewerInitials}>
+                          {rev.initials}
+                        </Text>
+                      </View>
+
+                      <View style={styles.reviewerInfo}>
+                        <Text style={styles.reviewerName}>
+                          {rev.authorName}
+                        </Text>
+                        <Text style={styles.reviewTime}>
+                          {rev.createdAt ? formatDate(rev.createdAt) : ''}
+                        </Text>
+                      </View>
+
+                      <View style={styles.reviewStars}>
+                        {[1, 2, 3, 4, 5].map(s => (
+                          <Star
+                            key={s}
+                            size={14}
+                            color={s <= rev.rating ? GOLD : '#D1D5DB'}
+                            fill={s <= rev.rating ? GOLD : '#D1D5DB'}
+                            strokeWidth={1}
+                          />
+                        ))}
+                      </View>
+                    </View>
+
+                    {rev.comment ? (
+                      <Text style={styles.reviewComment}>
+                        &ldquo;{rev.comment}&rdquo;
+                      </Text>
+                    ) : null}
+                  </View>
+                ))}
+              </View>
+            )}
           </View>
 
           {/* Project Gallery Card */}
-          <View style={styles.card}>
-            <View style={styles.cardHeaderRow}>
-              <Text style={styles.sectionTitle}>PROJECT GALLERY</Text>
-              <Pressable hitSlop={8}>
-                <Text style={styles.seeAllText}>View All 48</Text>
-              </Pressable>
-            </View>
+          {profile?.galleryImages && profile.galleryImages.length > 0 ? (
+            <View style={styles.card}>
+              <View style={styles.cardHeaderRow}>
+                <Text style={styles.sectionTitle}>PROJECT GALLERY</Text>
+              </View>
 
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={styles.galleryRow}
-            >
-              {GALLERY_IMAGES.map((imgUri, idx) => (
-                <View key={idx} style={styles.galleryImageWrap}>
-                  <Image
-                    source={{ uri: imgUri }}
-                    style={styles.galleryImage}
-                    resizeMode="cover"
-                  />
-                </View>
-              ))}
-            </ScrollView>
-          </View>
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={styles.galleryRow}
+              >
+                {profile.galleryImages.map((imgUri, idx) => (
+                  <View key={`${imgUri}-${idx}`} style={styles.galleryImageWrap}>
+                    <AuthImage
+                      source={{ uri: imgUri }}
+                      style={styles.galleryImage}
+                      resizeMode="cover"
+                    />
+                  </View>
+                ))}
+              </ScrollView>
+            </View>
+          ) : null}
 
           {/* Service Location Card */}
-          <View style={styles.card}>
-            <Text style={styles.sectionTitle}>SERVICE LOCATION</Text>
-            <View style={styles.locationsList}>
-              <Text style={styles.locationBullet}>•  Mumbai</Text>
-              <Text style={styles.locationBullet}>•  Thane</Text>
-              <Text style={styles.locationBullet}>•  Pune</Text>
-              <Text style={styles.locationBullet}>•  Indore</Text>
+          {profile?.serviceLocations && profile.serviceLocations.length > 0 ? (
+            <View style={styles.card}>
+              <Text style={styles.sectionTitle}>SERVICE LOCATION</Text>
+              <View style={styles.locationsList}>
+                {profile.serviceLocations.map(loc => (
+                  <Text key={loc} style={styles.locationBullet}>
+                    •  {loc}
+                  </Text>
+                ))}
+              </View>
             </View>
-          </View>
+          ) : null}
         </View>
       </ScrollView>
 
@@ -382,7 +582,14 @@ export default function ProfileScreen({
       <View style={[styles.bottomBar, { paddingBottom: insets.bottom + 12 }]}>
         <Pressable
           accessibilityRole="button"
-          onPress={onRaiseQuestion}
+          onPress={() => {
+            if (vendor?.id) {
+              setInfoError(null);
+              setInfoOpen(true);
+            } else {
+              onRaiseQuestion?.();
+            }
+          }}
           style={({ pressed }) => [styles.outlineButton, pressed && styles.pressed]}
         >
           <Text style={styles.outlineText}>Raise a Question</Text>
@@ -396,6 +603,20 @@ export default function ProfileScreen({
           <Text style={styles.primaryText}>Finalize Vendor</Text>
         </Pressable>
       </View>
+
+      <RequestInfoModal
+        visible={infoOpen}
+        bid={modalBidRef}
+        sending={infoMutation.loading}
+        error={infoError}
+        onClose={() => {
+          if (!infoMutation.loading) setInfoOpen(false);
+        }}
+        onSubmit={async msg => {
+          const res = await infoMutation.mutate(msg);
+          return Boolean(res?.sent);
+        }}
+      />
     </View>
   );
 }
@@ -935,5 +1156,14 @@ const styles = StyleSheet.create({
     fontSize: 16,
     lineHeight: 20,
     color: '#FFFFFF',
+  },
+  loadingBox: {
+    paddingVertical: 20,
+    alignItems: 'center',
+  },
+  emptyReviewsText: {
+    fontSize: 13,
+    color: MUTED,
+    fontStyle: 'italic',
   },
 });

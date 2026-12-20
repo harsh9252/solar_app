@@ -16,12 +16,46 @@ import {
   getAuthErrorMessage,
   useAuth,
 } from './src/controllers/AuthContext';
+import { ChatProvider } from './src/controllers/ChatContext';
 import {
   SettingsProvider,
   useSettings,
 } from './src/controllers/SettingsContext';
 import { LanguageProvider, useLanguage } from './src/i18n/LanguageContext';
+import {
+  createRequirement,
+  formatSolutionTypesLabel,
+  getRequirementActionErrorMessage,
+  mapRequirement422ToStep,
+  REQUIREMENT_DRAFT_KEY,
+  RequirementDetail,
+  requirementToDraft,
+  RequirementWizardDraft,
+  RequirementWizardStep,
+  toApiSolutionTypes,
+  updateRequirement,
+} from './src/api/requirements';
+import {
+  getStorageJson,
+  removeStorageItem,
+  setStorageJson,
+} from './src/utils/storage';
 import { clearCustomerCache } from './src/api/customer';
+import { paymentGateway } from './src/api/paymentGateway';
+import { getPaymentErrorMessage } from './src/api/payments';
+import {
+  clearVendorCache,
+  getVendorStatus,
+  resolveVendorOnboardingStep,
+} from './src/api/vendor';
+import {
+  type AppScreen,
+  PUBLIC_SCREENS,
+  resolveGuardedScreen,
+  routeForAuthSession,
+} from './src/controllers/authNavigation';
+
+export { resolveGuardedScreen, routeForAuthSession };
 
 // Common Screens
 import OnboardingScreen from './src/views/screens/Common/OnboardingScreen';
@@ -91,12 +125,7 @@ import UpdateStatusScreen from './src/views/screens/Vendor/MyProjects/UpdateStat
 import MilestoneCompletedScreen from './src/views/screens/Vendor/MyProjects/MilestoneCompletedScreen';
 import SubmitForApprovalScreen from './src/views/screens/Vendor/MyProjects/SubmitForApprovalScreen';
 import CompletionOtpScreen from './src/views/screens/Vendor/MyProjects/CompletionOtpScreen';
-import VendorAMCProjectDetailsScreen, {
-  INITIAL_AMC_VISITS,
-  SCHEDULED_AMC_VISITS,
-  DEFAULT_VISITS,
-  VisitItem,
-} from './src/views/screens/Vendor/MyProjects/VendorAMCProjectDetailsScreen';
+import VendorAMCProjectDetailsScreen from './src/views/screens/Vendor/MyProjects/VendorAMCProjectDetailsScreen';
 import VendorAMCUpdateVisitStatusScreen from './src/views/screens/Vendor/MyProjects/VendorAMCUpdateVisitStatusScreen';
 import VendorAMCScheduleVisitScreen from './src/views/screens/Vendor/MyProjects/VendorAMCScheduleVisitScreen';
 import VendorAMCVisitScheduledSuccessScreen from './src/views/screens/Vendor/MyProjects/VendorAMCVisitScheduledSuccessScreen';
@@ -124,6 +153,43 @@ import RecommendationScreen from './src/views/screens/Customer/My Project/Recomm
 import LocationScreen, {
   RequirementSelection,
 } from './src/views/screens/Customer/PostProjectCapacity/LocationScreen';
+
+type VisitItem = {
+  id: string;
+  completed: boolean;
+  subtitle?: string;
+  statusBadge?: string;
+};
+
+const INITIAL_AMC_VISITS: VisitItem[] = [];
+const SCHEDULED_AMC_VISITS: VisitItem[] = [];
+
+function createEmptyRequirementDraft(): RequirementWizardDraft {
+  return {
+    mode: 'create',
+    currentStep: 'postRequirement',
+    title: '',
+    propertyType: 'residential',
+    systemTypes: ['solarBattery'],
+    capacityOption: 'known',
+    capacityKw: 3,
+    state: '',
+    city: '',
+    area: '',
+    pincode: '',
+    lat: null,
+    lng: null,
+    locationMode: 'manual',
+    timeline: '',
+    financingRequired: false,
+    purchaseModel: 'standard',
+    searchRadius: null,
+    notes: '',
+    photos: [],
+    electricityBills: [],
+    updatedAt: Date.now(),
+  };
+}
 import CapacityScreen from './src/views/screens/Customer/PostProjectCapacity/CapacityScreen';
 import ProjectLocation from './src/views/screens/Customer/PostProjectCapacity/ProjectLocation';
 import ProjectPhotoScreen from './src/views/screens/Customer/PostProjectCapacity/ProjectPhotoScreen';
@@ -134,106 +200,7 @@ import UnderReviewScreen from './src/views/screens/Customer/PostProjectCapacity/
 import ChatScreen from './src/views/screens/Customer/ChatScreen';
 import CustomerProfileScreen from './src/views/screens/Customer/CustomerProfileScreen';
 
-type AppScreen =
-  | 'onboarding'
-  | 'splash'
-  | 'login'
-  | 'verification'
-  | 'joinAs'
-  | 'role'
-  | 'companyBusinessDetails'
-  | 'selectSystems'
-  | 'business'
-  | 'bankAccount'
-  | 'companyProfile'
-  | 'submitted'
-  | 'profile'
-  | 'dashboard'
-  | 'notifications'
-  | 'myProjects'
-  | 'pendingProjects'
-  | 'awaitingBids'
-  | 'ongoingProjects'
-  | 'customerOngoingDetails'
-  | 'completedProjects'
-  | 'cancelledProjects'
-  | 'bidsReceived'
-  | 'unlockBids'
-  | 'confirmProceed'
-  | 'vendorProfile'
-  | 'projectDetails'
-  | 'cancelProject'
-  | 'requestReview'
-  | 'recommendation'
-  | 'postRequirement'
-  | 'capacity'
-  | 'projectLocation'
-  | 'projectPhotos'
-  | 'projectRequirements'
-  | 'payFees'
-  | 'paymentSuccess'
-  | 'underReview'
-  | 'chats'
-  | 'customerProfile'
-  | 'vendorDashboard'
-  | 'exploreMarketplace'
-  | 'b2bPostRequirement'
-  | 'b2bPostRequirementStep2'
-  | 'b2bPostRequirementStep3'
-  | 'b2bPostRequirementReview'
-  | 'b2bPostUnderReview'
-  | 'b2bCreateAvailableWanted'
-  | 'b2bPostRequirementReviewAvailable'
-  | 'b2bMyMarketplace'
-  | 'b2bReviewOpportunity'
-  | 'b2bSubmitBid'
-  | 'b2bBidSubmittedSuccess'
-  | 'b2bPendingReview'
-  | 'b2bBidsReceived'
-  | 'b2bReviewBidDetails'
-  | 'b2bFinalizeVendor'
-  | 'b2bVendorContactRequested'
-  | 'b2bConfirmAndProceed'
-  | 'b2bPaymentSuccess'
-  | 'b2bProjectCompleted'
-  | 'b2bProjectCancelled'
-  | 'b2bMyProjects'
-  | 'b2bOpportunityCompleted'
-  | 'b2bRaiseDispute'
-  | 'b2bDisputeSubmitted'
-  | 'b2bMessages'
-  | 'b2bChatDetail'
-  | 'b2bNotifications'
-  | 'vendorChats'
-  | 'vendorAccount'
-  | 'vendorCompanyInformation'
-  | 'vendorKycDocuments'
-  | 'vendorEditProfile'
-  | 'vendorLanguage'
-  | 'vendorMyReviews'
-  | 'vendorManageAccounts'
-  | 'vendorSavedBids'
-  | 'vendorMyRevenue'
-  | 'vendorDlpRequests'
-  | 'vendorDisputes'
-  | 'vendorBankAccountDetails'
-  | 'myOpportunities'
-  | 'reviewOpportunity'
-  | 'submitBid'
-  | 'bidSubmittedSuccess'
-  | 'reportProject'
-  | 'vendorMyProjects'
-  | 'vendorProjectDetails'
-  | 'vendorUpdateStatus'
-  | 'milestoneCompleted'
-  | 'vendorSubmitApproval'
-  | 'vendorCompletionOtp'
-  | 'vendorProjectCompleted'
-  | 'vendorAmcProjectDetails'
-  | 'vendorAmcScheduleVisit'
-  | 'vendorAmcVisitScheduledSuccess'
-  | 'vendorAmcUpdateVisitStatus'
-  | 'vendorAmcVisitCompleted';
+// AppScreen moved to src/controllers/authNavigation.ts
 
 const PREVIOUS_SCREEN: Record<AppScreen, AppScreen> = {
   onboarding: 'onboarding',
@@ -341,193 +308,9 @@ const PREVIOUS_SCREEN: Record<AppScreen, AppScreen> = {
   underReview: 'projectRequirements',
 };
 
-const PUBLIC_SCREENS = new Set<AppScreen>([
-  'onboarding',
-  'splash',
-  'login',
-  'verification',
-  'joinAs',
-]);
+// PUBLIC_SCREENS, CUSTOMER_SCREENS, VENDOR_SCREENS, resolveGuardedScreen, routeForAuthSession moved to src/controllers/authNavigation.ts
 
-const CUSTOMER_SCREENS = new Set<AppScreen>([
-  'profile',
-  'dashboard',
-  'notifications',
-  'myProjects',
-  'pendingProjects',
-  'awaitingBids',
-  'ongoingProjects',
-  'customerOngoingDetails',
-  'completedProjects',
-  'cancelledProjects',
-  'bidsReceived',
-  'unlockBids',
-  'confirmProceed',
-  'vendorProfile',
-  'projectDetails',
-  'cancelProject',
-  'requestReview',
-  'recommendation',
-  'postRequirement',
-  'capacity',
-  'projectLocation',
-  'projectPhotos',
-  'projectRequirements',
-  'payFees',
-  'paymentSuccess',
-  'underReview',
-  'chats',
-  'customerProfile',
-]);
-
-const VENDOR_SCREENS = new Set<AppScreen>([
-  'role',
-  'companyBusinessDetails',
-  'selectSystems',
-  'business',
-  'bankAccount',
-  'companyProfile',
-  'submitted',
-  'vendorDashboard',
-  'exploreMarketplace',
-  'b2bPostRequirement',
-  'b2bPostRequirementStep2',
-  'b2bPostRequirementStep3',
-  'b2bPostRequirementReview',
-  'b2bPostUnderReview',
-  'b2bCreateAvailableWanted',
-  'b2bPostRequirementReviewAvailable',
-  'b2bMyMarketplace',
-  'b2bReviewOpportunity',
-  'b2bSubmitBid',
-  'b2bBidSubmittedSuccess',
-  'b2bPendingReview',
-  'b2bBidsReceived',
-  'b2bReviewBidDetails',
-  'b2bFinalizeVendor',
-  'b2bVendorContactRequested',
-  'b2bConfirmAndProceed',
-  'b2bPaymentSuccess',
-  'b2bProjectCompleted',
-  'b2bProjectCancelled',
-  'b2bMyProjects',
-  'b2bOpportunityCompleted',
-  'b2bRaiseDispute',
-  'b2bDisputeSubmitted',
-  'b2bMessages',
-  'b2bChatDetail',
-  'b2bNotifications',
-  'vendorChats',
-  'vendorAccount',
-  'vendorCompanyInformation',
-  'vendorKycDocuments',
-  'vendorEditProfile',
-  'vendorLanguage',
-  'vendorMyReviews',
-  'vendorManageAccounts',
-  'vendorSavedBids',
-  'vendorMyRevenue',
-  'vendorDlpRequests',
-  'vendorDisputes',
-  'vendorBankAccountDetails',
-  'myOpportunities',
-  'reviewOpportunity',
-  'submitBid',
-  'bidSubmittedSuccess',
-  'reportProject',
-  'vendorMyProjects',
-  'vendorProjectDetails',
-  'vendorUpdateStatus',
-  'milestoneCompleted',
-  'vendorSubmitApproval',
-  'vendorCompletionOtp',
-  'vendorProjectCompleted',
-  'vendorAmcProjectDetails',
-  'vendorAmcScheduleVisit',
-  'vendorAmcVisitScheduledSuccess',
-  'vendorAmcUpdateVisitStatus',
-  'vendorAmcVisitCompleted',
-]);
-
-export function resolveGuardedScreen(
-  target: AppScreen,
-  authStatus: AuthStatus,
-  activeRole: UserRole | null,
-): AppScreen {
-  if (authStatus === 'signedOut') {
-    return PUBLIC_SCREENS.has(target) ? target : 'login';
-  }
-  if (authStatus === 'signedIn') {
-    if (activeRole === 'customer' && VENDOR_SCREENS.has(target)) {
-      return 'dashboard';
-    }
-    if (activeRole === 'vendor' && CUSTOMER_SCREENS.has(target)) {
-      return 'vendorDashboard';
-    }
-  }
-  return target;
-}
-
-export function routeForAuthSession(
-  role: UserRole | null,
-  step?: NextStep | null,
-  profileFlags?: MeData['profileFlags'],
-): AppScreen {
-  if (step === 'create_profile') {
-    return role === 'vendor' ? 'role' : 'profile';
-  }
-  if (step === 'vendor_onboarding') {
-    return 'role';
-  }
-  if (role === 'vendor') {
-    if (profileFlags && profileFlags.vendorOnboardingComplete === false) {
-      return 'role';
-    }
-    return 'vendorDashboard';
-  }
-  if (role === 'customer') {
-    if (profileFlags && profileFlags.hasCustomerProfile === false) {
-      return 'profile';
-    }
-    return 'dashboard';
-  }
-  return 'joinAs';
-}
-
-const INITIAL_PROJECT_MILESTONES: Milestone[] = [
-  {
-    id: 'm-1',
-    title: 'Advance',
-    subtitle: 'Due on completion of current stage',
-    amount: '₹1,35,000',
-    percentage: '50%',
-    completed: false,
-  },
-  {
-    id: 'm-2',
-    title: 'Material Delivery',
-    subtitle: 'Due on completion of current stage',
-    amount: '₹1,08,000',
-    percentage: '40%',
-    completed: false,
-  },
-  {
-    id: 'm-3',
-    title: 'Installation Complete',
-    subtitle: 'Due on completion of current stage',
-    amount: '₹13,500',
-    percentage: '5%',
-    completed: false,
-  },
-  {
-    id: 'm-4',
-    title: 'Final approval',
-    subtitle: 'Released after your OTP handover',
-    amount: '₹13,500',
-    percentage: '5%',
-    completed: false,
-  },
-];
+const INITIAL_PROJECT_MILESTONES: Milestone[] = [];
 
 function AppContent() {
   const auth = useAuth();
@@ -564,41 +347,60 @@ function AppContent() {
     useState<RequirementSelection | null>(null);
   const [capacityOption, setCapacityOption] = useState<'known' | 'unknown'>('known');
   const [capacityValue, setCapacityValue] = useState(3);
+  const [reqDraft, setReqDraft] = useState<RequirementWizardDraft>(
+    createEmptyRequirementDraft,
+  );
+  const [reqDraftLoaded, setReqDraftLoaded] = useState(false);
+  const [reqSubmitLoading, setReqSubmitLoading] = useState(false);
+  const [reqSubmitError, setReqSubmitError] = useState<string | null>(null);
+  const [reqStepErrors, setReqStepErrors] = useState<{
+    step: RequirementWizardStep;
+    errors: Record<string, string>;
+    message: string;
+  } | null>(null);
+  const [selectedRequirementId, setSelectedRequirementId] = useState<
+    string | undefined
+  >(undefined);
+  const [selectedRequirementTitle, setSelectedRequirementTitle] = useState<
+    string | undefined
+  >(undefined);
   const [selectedVendor, setSelectedVendor] = useState<BidItem | null>(null);
+  const [selectedVendorProfileId, setSelectedVendorProfileId] = useState<
+    string | undefined
+  >(undefined);
   const [selectedOngoingProject, setSelectedOngoingProject] = useState<{
+    code: string;
     title: string;
     progressPercent: number;
   } | null>(null);
+  const [selectedCancelProjectCode, setSelectedCancelProjectCode] = useState<
+    string | undefined
+  >(undefined);
+  const [selectedDetailsProjectCode, setSelectedDetailsProjectCode] = useState<
+    string | undefined
+  >(undefined);
+  const [selectedDetailsIsVendor, setSelectedDetailsIsVendor] = useState(false);
   const [projectDetailsPreviousScreen, setProjectDetailsPreviousScreen] = useState<AppScreen>('pendingProjects');
   const [cancelProjectPreviousScreen, setCancelProjectPreviousScreen] = useState<AppScreen>('bidsReceived');
   const [opportunityFilter, setOpportunityFilter] = useState<'All' | 'New' | 'Pending' | 'Won' | 'Lost'>('All');
   const [opportunityTab, setOpportunityTab] = useState<'new_jobs' | 'amc'>('new_jobs');
   const [selectedOpportunity, setSelectedOpportunity] = useState<any>(null);
   const [selectedVendorProject, setSelectedVendorProject] = useState<ProjectItem | null>(null);
+  const [selectedVendorMilestone, setSelectedVendorMilestone] = useState<Milestone | null>(null);
+  const [initialChatProjectCode, setInitialChatProjectCode] = useState<
+    string | undefined
+  >(undefined);
   const [vendorProjectDetailsPreviousScreen, setVendorProjectDetailsPreviousScreen] = useState<AppScreen>('vendorMyProjects');
+  const [vendorRevenuePreviousScreen, setVendorRevenuePreviousScreen] = useState<AppScreen>('vendorAccount');
+  const feePaymentKeyRef = useRef<string | null>(null);
+  const pendingFeeRequirementIdRef = useRef<string | null>(null);
   const [vendorMyProjectsCategory, setVendorMyProjectsCategory] = useState<'new_jobs' | 'amc'>('new_jobs');
   const [updateStatusInitialStep, setUpdateStatusInitialStep] = useState<'upload' | 'paymentMode' | 'receipts' | 'allThreeCompleted'>('upload');
   const [projectMilestones, setProjectMilestones] = useState<Milestone[]>(INITIAL_PROJECT_MILESTONES);
   const [amcVisits, setAmcVisits] = useState<VisitItem[]>(INITIAL_AMC_VISITS);
 
-  // Vendor linked bank accounts (local state only)
-  const [vendorBankAccounts, setVendorBankAccounts] = useState<BankAccount[]>([
-    {
-      id: 'account-1',
-      accountNumber: '7874763XXXXXXXXX',
-      holderName: 'Ashok Singh',
-      ifsc: 'HDFC0001354',
-      bankName: 'HDFC',
-      isPrimary: true,
-    },
-    {
-      id: 'account-2',
-      accountNumber: '984883XXXXXXXXX',
-      holderName: 'Ashok Singh',
-      ifsc: 'ICIC0001234',
-      bankName: 'ICICI',
-    },
-  ]);
+  // Vendor linked bank accounts (hydrated from GET /vendor/bank-accounts)
+  const [vendorBankAccounts, setVendorBankAccounts] = useState<BankAccount[]>([]);
   const [bankAccountEditorMode, setBankAccountEditorMode] = useState<
     'edit' | 'add'
   >('add');
@@ -608,6 +410,240 @@ function AppContent() {
 
   const { setLanguage } = useLanguage();
 
+  const resolveAndRouteVendor = useCallback(
+    async (fallbackScreen: AppScreen) => {
+      if (fallbackScreen !== 'role' && fallbackScreen !== 'vendorDashboard') {
+        setScreenRaw(fallbackScreen);
+        return;
+      }
+      try {
+        const vStatus = await getVendorStatus();
+        if (fallbackScreen === 'role') {
+          setScreenRaw(resolveVendorOnboardingStep(vStatus));
+        } else {
+          setScreenRaw(
+            vStatus.kycStatus === 'draft' &&
+              (!vStatus.hasBusinessType || !vStatus.hasCompanyDetails)
+              ? resolveVendorOnboardingStep(vStatus)
+              : 'vendorDashboard',
+          );
+        }
+      } catch {
+        setScreenRaw(fallbackScreen);
+      }
+    },
+    [],
+  );
+
+  // Hydrate requirement wizard draft (zbe_req_draft) when signed in as customer
+  useEffect(() => {
+    if (auth.status !== 'signedIn' || auth.activeRole !== 'customer') {
+      return;
+    }
+    let active = true;
+    getStorageJson<RequirementWizardDraft>(REQUIREMENT_DRAFT_KEY).then(
+      saved => {
+        if (!active) return;
+        if (saved && typeof saved === 'object' && saved.mode === 'create') {
+          setReqDraft(saved);
+          setRequirementSelection({
+            title: saved.title || '',
+            propertyType: saved.propertyType ?? 'residential',
+            systemTypes:
+              saved.systemTypes?.length > 0
+                ? saved.systemTypes
+                : ['solarBattery'],
+          });
+          setCapacityOption(saved.capacityOption ?? 'known');
+          setCapacityValue(saved.capacityKw ?? 3);
+        }
+        setReqDraftLoaded(true);
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [auth.status, auth.activeRole]);
+
+  // Autosave create-mode requirement draft
+  useEffect(() => {
+    if (
+      !reqDraftLoaded ||
+      reqDraft.mode !== 'create' ||
+      auth.status !== 'signedIn' ||
+      auth.activeRole !== 'customer'
+    ) {
+      return;
+    }
+    setStorageJson(REQUIREMENT_DRAFT_KEY, reqDraft).catch(() => {});
+  }, [reqDraft, reqDraftLoaded, auth.status, auth.activeRole]);
+
+  const updateReqDraft = useCallback(
+    (patch: Partial<RequirementWizardDraft>) => {
+      setReqDraft(prev => ({
+        ...prev,
+        ...patch,
+        updatedAt: Date.now(),
+      }));
+    },
+    [],
+  );
+
+  const openPostRequirementWizard = useCallback(async () => {
+    setReqSubmitError(null);
+    setReqStepErrors(null);
+    if (reqDraft.mode === 'edit') {
+      const saved = await getStorageJson<RequirementWizardDraft>(
+        REQUIREMENT_DRAFT_KEY,
+      );
+      const next =
+        saved && saved.mode === 'create'
+          ? saved
+          : createEmptyRequirementDraft();
+      setReqDraft(next);
+      setRequirementSelection({
+        title: next.title || '',
+        propertyType: next.propertyType ?? 'residential',
+        systemTypes:
+          next.systemTypes?.length > 0 ? next.systemTypes : ['solarBattery'],
+      });
+      setCapacityOption(next.capacityOption ?? 'known');
+      setCapacityValue(next.capacityKw ?? 3);
+      setScreen(next.currentStep || 'postRequirement');
+      return;
+    }
+
+    const hasProgress = Boolean(
+      reqDraft.title ||
+        reqDraft.state ||
+        reqDraft.city ||
+        reqDraft.photos.length > 0 ||
+        reqDraft.electricityBills.length > 0,
+    );
+    setScreen(hasProgress ? reqDraft.currentStep || 'postRequirement' : 'postRequirement');
+  }, [reqDraft, setScreen]);
+
+  const openPrefilledWizard = useCallback(
+    (detail: RequirementDetail, mode: 'create' | 'edit') => {
+      const next = requirementToDraft(detail, mode);
+      setReqSubmitError(null);
+      setReqStepErrors(null);
+      setReqDraft(next);
+      setRequirementSelection({
+        title: next.title,
+        propertyType: next.propertyType,
+        systemTypes: next.systemTypes,
+      });
+      setCapacityOption(next.capacityOption);
+      setCapacityValue(next.capacityKw);
+      setScreen('postRequirement');
+    },
+    [setScreen],
+  );
+
+  const handleSubmitRequirement = useCallback(async () => {
+    if (reqSubmitLoading) return;
+    setReqSubmitLoading(true);
+    setReqSubmitError(null);
+    setReqStepErrors(null);
+
+    try {
+      const newPhotos = reqDraft.photos.filter(f => !f.isExisting);
+      const newBills = reqDraft.electricityBills.filter(f => !f.isExisting);
+      const payload = {
+        title: reqDraft.title,
+        propertyType: reqDraft.propertyType ?? 'residential',
+        solutionTypes: toApiSolutionTypes(reqDraft.systemTypes),
+        capacityKnown: reqDraft.capacityOption === 'known',
+        capacityKw:
+          reqDraft.capacityOption === 'known' ? reqDraft.capacityKw : undefined,
+        state: reqDraft.state,
+        city: reqDraft.city,
+        area: reqDraft.area || undefined,
+        pincode: reqDraft.pincode || undefined,
+        lat: reqDraft.lat,
+        lng: reqDraft.lng,
+        timeline: reqDraft.timeline || undefined,
+        financingRequired: reqDraft.financingRequired,
+        purchaseModel: reqDraft.purchaseModel,
+        searchRadius: reqDraft.searchRadius,
+        notes: reqDraft.notes || undefined,
+        photos: newPhotos,
+        electricityBills: newBills,
+      };
+
+      const wasUnknown = reqDraft.capacityOption === 'unknown';
+      const wasEdit = reqDraft.mode === 'edit';
+
+      let saved: RequirementDetail | null = null;
+      if (wasUnknown && !wasEdit && pendingFeeRequirementIdRef.current) {
+        // Reuse already-created requirement ID on fee payment retry
+      } else {
+        saved =
+          wasEdit && reqDraft.editingId
+            ? await updateRequirement(reqDraft.editingId, payload)
+            : await createRequirement(payload);
+      }
+
+      if (wasUnknown && !wasEdit) {
+        const reqId = pendingFeeRequirementIdRef.current || saved?.id || '';
+        pendingFeeRequirementIdRef.current = reqId;
+        if (!feePaymentKeyRef.current) {
+          feePaymentKeyRef.current = paymentGateway.createPaymentKey();
+        }
+        try {
+          await paymentGateway.payFee(
+            {
+              feeType: 'capacity',
+              requirementId: reqId,
+            },
+            { idempotencyKey: feePaymentKeyRef.current },
+          );
+          feePaymentKeyRef.current = null;
+          pendingFeeRequirementIdRef.current = null;
+        } catch (feeErr) {
+          setReqSubmitError(getPaymentErrorMessage(feeErr));
+          return;
+        }
+      }
+
+      if (!wasEdit) {
+        await removeStorageItem(REQUIREMENT_DRAFT_KEY);
+      }
+      const fresh = createEmptyRequirementDraft();
+      setReqDraft(fresh);
+      setRequirementSelection(null);
+      setCapacityOption('known');
+      setCapacityValue(3);
+
+      if (wasEdit && saved) {
+        setSelectedRequirementId(saved.id);
+        setSelectedRequirementTitle(saved.title);
+        setScreen('projectDetails');
+      } else {
+        setScreen(wasUnknown ? 'paymentSuccess' : 'underReview');
+      }
+    } catch (err) {
+      if (isApiError(err) && err.status === 422) {
+        const mapped = mapRequirement422ToStep(err);
+        if (mapped.targetStep) {
+          setReqStepErrors({
+            step: mapped.targetStep,
+            errors: mapped.stepErrors,
+            message: mapped.generalMessage,
+          });
+          setScreen(mapped.targetStep);
+        } else {
+          setReqSubmitError(mapped.generalMessage);
+        }
+      } else {
+        setReqSubmitError(getRequirementActionErrorMessage(err));
+      }
+    } finally {
+      setReqSubmitLoading(false);
+    }
+  }, [reqDraft, reqSubmitLoading, setScreen]);
+
   // Sync user profile fields & handle session restore / auth:expired transitions
   useEffect(() => {
     const prev = prevAuthStatusRef.current;
@@ -615,15 +651,22 @@ function AppContent() {
 
     if (auth.status === 'signedIn') {
       if (auth.user) {
-        setCustomerName(auth.user.name ?? '');
-        setCustomerEmail(auth.user.email ?? '');
-        setCustomerPhone(auth.user.phone ?? '');
-        setCustomerAvatarUrl(auth.user.avatarUrl ?? undefined);
+        setCustomerName((prev) => auth.user?.name || prev || '');
+        setCustomerEmail((prev) => auth.user?.email || prev || '');
+        setCustomerPhone((prev) => auth.user?.phone || prev || '');
+        setCustomerAvatarUrl((prev) => auth.user?.avatarUrl || prev);
       }
       if (prev === 'loading') {
-        setScreenRaw(
-          routeForAuthSession(auth.activeRole, auth.nextStep, auth.profileFlags),
+        const target = routeForAuthSession(
+          auth.activeRole,
+          auth.nextStep,
+          auth.profileFlags,
         );
+        if (auth.activeRole === 'vendor') {
+          resolveAndRouteVendor(target);
+        } else {
+          setScreenRaw(target);
+        }
       } else {
         setScreenRaw((cur) =>
           resolveGuardedScreen(cur, auth.status, auth.activeRole),
@@ -631,6 +674,13 @@ function AppContent() {
       }
     } else if (auth.status === 'signedOut' && prev !== 'loading') {
       clearCustomerCache();
+      clearVendorCache();
+      setVendorBankAccounts([]);
+      setSelectedRequirementId(undefined);
+      setSelectedRequirementTitle(undefined);
+      setReqSubmitError(null);
+      setReqStepErrors(null);
+      setReqDraftLoaded(false);
       setPhoneNumber('');
       setCustomerName('');
       setCustomerEmail('');
@@ -638,7 +688,7 @@ function AppContent() {
       setCustomerAvatarUrl(undefined);
       setScreenRaw((cur) => (PUBLIC_SCREENS.has(cur) ? cur : 'login'));
     }
-  }, [auth.status, auth.user, auth.activeRole, auth.nextStep, auth.profileFlags]);
+  }, [auth.status, auth.user, auth.activeRole, auth.nextStep, auth.profileFlags, resolveAndRouteVendor]);
 
   const handleSendOtp = useCallback(
     async (number: string) => {
@@ -669,9 +719,12 @@ function AppContent() {
         const roles = Array.isArray(res.roles) ? res.roles : [];
         if (!res.isNewUser && roles.length === 1) {
           const roleRes = await auth.selectRole(roles[0]);
-          setScreenRaw(
-            routeForAuthSession(roleRes.activeRole, roleRes.nextStep),
-          );
+          const target = routeForAuthSession(roleRes.activeRole, roleRes.nextStep);
+          if (roleRes.activeRole === 'vendor') {
+            await resolveAndRouteVendor(target);
+          } else {
+            setScreenRaw(target);
+          }
         } else {
           setRoleError(null);
           setScreenRaw('joinAs');
@@ -710,7 +763,12 @@ function AppContent() {
       setRoleError(null);
       try {
         const res = await auth.selectRole(role);
-        setScreenRaw(routeForAuthSession(res.activeRole, res.nextStep));
+        const target = routeForAuthSession(res.activeRole, res.nextStep);
+        if (res.activeRole === 'vendor') {
+          await resolveAndRouteVendor(target);
+        } else {
+          setScreenRaw(target);
+        }
       } catch (err) {
         setRoleError(getAuthErrorMessage(err, 'role'));
       } finally {
@@ -726,9 +784,13 @@ function AppContent() {
       setSwitchingRole(true);
       try {
         const res = await auth.switchRole(targetRole);
-        setScreenRaw(
-          routeForAuthSession(res.activeRole ?? targetRole, res.nextStep),
-        );
+        const nextRole = res.activeRole ?? targetRole;
+        const target = routeForAuthSession(nextRole, res.nextStep);
+        if (nextRole === 'vendor') {
+          await resolveAndRouteVendor(target);
+        } else {
+          setScreenRaw(target);
+        }
       } catch (err) {
         Alert.alert('Switch Role', getAuthErrorMessage(err, 'switch'));
       } finally {
@@ -745,6 +807,8 @@ function AppContent() {
       await auth.logout();
     } finally {
       clearCustomerCache();
+      clearVendorCache();
+      setVendorBankAccounts([]);
       setLoggingOut(false);
       setPhoneNumber('');
       setCustomerName('');
@@ -797,6 +861,10 @@ function AppContent() {
           setScreen(cancelProjectPreviousScreen);
           return true;
         }
+        if (screen === 'vendorMyRevenue') {
+          setScreen(vendorRevenuePreviousScreen);
+          return true;
+        }
         setScreen(PREVIOUS_SCREEN[screen]);
         return true;
       },
@@ -809,6 +877,7 @@ function AppContent() {
     auth.status,
     projectDetailsPreviousScreen,
     cancelProjectPreviousScreen,
+    vendorRevenuePreviousScreen,
     setScreen,
   ]);
 
@@ -922,6 +991,11 @@ function AppContent() {
       ) : screen === 'vendorDashboard' ? (
         <VendorDashboardScreen
           onOpenNotifications={() => setScreen('b2bNotifications')}
+          onCompleteKyc={() => setScreen('vendorKycDocuments')}
+          onOpenRevenue={() => {
+            setVendorRevenuePreviousScreen('vendorDashboard');
+            setScreen('vendorMyRevenue');
+          }}
           onNavigateHome={() => setScreen('vendorDashboard')}
           onNavigateMarketplace={() => setScreen('b2bMyMarketplace')}
           onNavigateJobs={() => {
@@ -956,7 +1030,7 @@ function AppContent() {
           }}
           onSubmitBid={(item) => {
             setSelectedOpportunity(item);
-            setScreen('reviewOpportunity');
+            setScreen('submitBid');
           }}
         />
       ) : screen === 'vendorAccount' ? (
@@ -992,6 +1066,7 @@ function AppContent() {
             } else if (optionKey === 'saved_bids') {
               setScreen('vendorSavedBids');
             } else if (optionKey === 'my_revenue') {
+              setVendorRevenuePreviousScreen('vendorAccount');
               setScreen('vendorMyRevenue');
             } else if (optionKey === 'defect_liability_period') {
               setScreen('vendorDlpRequests');
@@ -1023,9 +1098,21 @@ function AppContent() {
       ) : screen === 'vendorMyReviews' ? (
         <VendorMyReviewsScreen onBack={() => setScreen('vendorAccount')} />
       ) : screen === 'vendorSavedBids' ? (
-        <VendorSavedBidsScreen onBack={() => setScreen('vendorAccount')} />
+        <VendorSavedBidsScreen
+          onBack={() => setScreen('vendorAccount')}
+          onViewDetails={(bid) => {
+            setSelectedOpportunity(bid);
+            setScreen('reviewOpportunity');
+          }}
+          onSubmitBid={(bid) => {
+            setSelectedOpportunity(bid);
+            setScreen('submitBid');
+          }}
+        />
       ) : screen === 'vendorMyRevenue' ? (
-        <VendorMyRevenueScreen onBack={() => setScreen('vendorAccount')} />
+        <VendorMyRevenueScreen
+          onBack={() => setScreen(vendorRevenuePreviousScreen)}
+        />
       ) : screen === 'exploreMarketplace' ? (
         <ExploreMarketplaceScreen
           onBack={() => setScreen('vendorDashboard')}
@@ -1162,7 +1249,10 @@ function AppContent() {
       ) : screen === 'b2bOpportunityCompleted' ? (
         <B2BOpportunityCompletedScreen
           onBack={() => setScreen('b2bMyProjects')}
-          onCheckRevenue={() => setScreen('vendorDashboard')}
+          onCheckRevenue={() => {
+            setVendorRevenuePreviousScreen('vendorUpdateStatus');
+            setScreen('vendorMyRevenue');
+          }}
           onRaiseDispute={() => setScreen('b2bRaiseDispute')}
         />
       ) : screen === 'b2bRaiseDispute' ? (
@@ -1221,6 +1311,7 @@ function AppContent() {
       ) : screen === 'vendorBankAccountDetails' ? (
         <VendorBankAccountDetailsScreen
           mode={bankAccountEditorMode}
+          accountId={editingBankAccountId ?? undefined}
           initialValue={
             bankAccountEditorMode === 'edit'
               ? vendorBankAccounts.find(
@@ -1230,18 +1321,19 @@ function AppContent() {
           }
           onBack={() => setScreen('vendorManageAccounts')}
           onSave={(details) => {
+            const resolvedId = details.id || editingBankAccountId || `account-${Date.now()}`;
             if (bankAccountEditorMode === 'edit' && editingBankAccountId) {
               setVendorBankAccounts((prev) =>
                 prev.map((account) =>
                   account.id === editingBankAccountId
-                    ? { ...account, ...details }
+                    ? { ...account, ...details, id: resolvedId }
                     : account,
                 ),
               );
             } else {
               setVendorBankAccounts((prev) => [
                 ...prev,
-                { id: `account-${Date.now()}`, ...details },
+                { ...details, id: resolvedId },
               ]);
             }
             setScreen('vendorManageAccounts');
@@ -1249,6 +1341,8 @@ function AppContent() {
         />
       ) : screen === 'vendorChats' ? (
         <VendorChatScreen
+          initialProjectCode={initialChatProjectCode}
+          onClearInitialTarget={() => setInitialChatProjectCode(undefined)}
           onNavigateHome={() => setScreen('vendorDashboard')}
           onNavigateJobs={() => {
             setOpportunityFilter('All');
@@ -1262,6 +1356,7 @@ function AppContent() {
         <NewJobsScreen
           initialFilter={opportunityFilter}
           initialTab={opportunityTab}
+          onCompleteKyc={() => setScreen('vendorKycDocuments')}
           onTabChange={(tab) => setOpportunityTab(tab)}
           onFilterChange={(filter) => setOpportunityFilter(filter)}
           onBack={() => setScreen('vendorDashboard')}
@@ -1276,30 +1371,68 @@ function AppContent() {
           }}
           onSubmitBid={(item) => {
             setSelectedOpportunity(item);
-            setScreen('reviewOpportunity');
+            setScreen('submitBid');
           }}
           onViewProject={(item) => {
-            setSelectedOpportunity(item);
-            setScreen('reviewOpportunity');
+            const projCode = item.projectCode || item.id;
+            if (item.category === 'amc') {
+              setSelectedVendorProject({
+                id: projCode,
+                title: item.title,
+                subtitle: item.subtitle,
+                category: 'amc',
+                status: 'ongoing',
+                progress: 0,
+                progressLabel: '0% Completed',
+              });
+              setVendorProjectDetailsPreviousScreen('myOpportunities');
+              setScreen('vendorAmcProjectDetails');
+              return;
+            }
+            setSelectedVendorProject({
+              id: projCode,
+              title: item.title,
+              subtitle: item.subtitle,
+              category: 'new_jobs',
+              status: 'ongoing',
+              progress: 0,
+              progressLabel: '0% Completed',
+            });
+            setVendorProjectDetailsPreviousScreen('myOpportunities');
+            setScreen('vendorProjectDetails');
           }}
         />
       ) : screen === 'reviewOpportunity' ? (
         <ReviewOpportunityScreen
           opportunity={selectedOpportunity}
           onBack={() => setScreen('myOpportunities')}
-          onAskQuestion={() => setScreen('chats')}
-          onSubmitBid={() => setScreen('submitBid')}
+          onAskQuestion={() => setScreen('vendorChats')}
+          onSubmitBid={(nextOpp) => {
+            if (nextOpp) setSelectedOpportunity(nextOpp);
+            setScreen('submitBid');
+          }}
           onReportProject={() => setScreen('reportProject')}
-          onEditBid={() => {
-            if (selectedOpportunity) {
-              setSelectedOpportunity({
-                ...selectedOpportunity,
-                pendingStatus: 'approved',
-              });
-            }
+          onEditBid={(nextOpp) => {
+            if (nextOpp) setSelectedOpportunity(nextOpp);
+            setScreen('submitBid');
           }}
           onDeleteBid={() => setScreen('myOpportunities')}
-          onNeedHelp={() => setScreen('chats')}
+          onViewProject={(projectCode, nextOpp) => {
+            const src = nextOpp || selectedOpportunity;
+            const isAmcProj = src?.category === 'amc';
+            setSelectedVendorProject({
+              id: projectCode,
+              title: src?.title || `Project ${projectCode}`,
+              subtitle: src?.subtitle || projectCode,
+              category: isAmcProj ? 'amc' : 'new_jobs',
+              status: 'ongoing',
+              progress: 0,
+              progressLabel: '0% Completed',
+            });
+            setVendorProjectDetailsPreviousScreen('reviewOpportunity');
+            setScreen(isAmcProj ? 'vendorAmcProjectDetails' : 'vendorProjectDetails');
+          }}
+          onNeedHelp={() => setScreen('vendorChats')}
         />
       ) : screen === 'reportProject' ? (
         <ReportProjectScreen
@@ -1351,21 +1484,8 @@ function AppContent() {
               progress: isCompleted ? 100 : (proj.progress || 0),
               progressLabel: isCompleted ? '100% Completed' : (proj.progressLabel || '0% Completed'),
             });
-            if (isCompleted) {
-              setProjectMilestones((prev) =>
-                prev.map((m) => ({
-                  ...m,
-                  completed: true,
-                  date: '12 Aug',
-                  linkText: 'Receipt available',
-                  linkAction: 'receiptAvailable',
-                  subtitle: '12 Aug • Receipt available',
-                  remainingBalance: undefined,
-                }))
-              );
-            } else {
-              setProjectMilestones(INITIAL_PROJECT_MILESTONES);
-            }
+            setSelectedVendorMilestone(null);
+            setProjectMilestones(INITIAL_PROJECT_MILESTONES);
             setVendorProjectDetailsPreviousScreen('vendorMyProjects');
             setScreen('vendorProjectDetails');
           }}
@@ -1373,60 +1493,30 @@ function AppContent() {
       ) : screen === 'vendorProjectDetails' ? (
         <VendorProjectDetailsScreen
           project={selectedVendorProject}
+          projectCode={selectedVendorProject?.code || selectedVendorProject?.id}
           milestones={projectMilestones}
-          onToggleMilestone={(id) => {
-            setProjectMilestones((prev) =>
-              prev.map((m) => {
-                if (m.id === id) {
-                  const nextCompleted = !m.completed;
-                  return {
-                    ...m,
-                    completed: nextCompleted,
-                    date: nextCompleted ? '12 Aug' : undefined,
-                    linkText: nextCompleted ? 'Receipt available' : undefined,
-                    linkAction: nextCompleted ? 'receiptAvailable' : undefined,
-                    subtitle: nextCompleted
-                      ? '12 Aug • Receipt available'
-                      : m.id === 'm-4'
-                        ? 'Released after your OTP handover'
-                        : 'Due on completion of current stage',
-                    remainingBalance: undefined,
-                  };
-                }
-                return m;
-              })
-            );
-          }}
           onBack={() => setScreen(vendorProjectDetailsPreviousScreen)}
-          onChat={() => setScreen('vendorChats')}
-          onUpdateMilestoneStatus={() => {
-            const isAllTwo =
-              projectMilestones.some((m) => m.id === 'm-1' && m.completed) &&
-              projectMilestones.some((m) => m.id === 'm-2' && m.completed);
-            const hasFirstCompleted = projectMilestones.some(
-              (m) => m.id === 'm-1' && m.completed,
+          onChat={() => {
+            setInitialChatProjectCode(
+              selectedVendorProject?.code || selectedVendorProject?.id,
             );
-            if (isAllTwo) {
-              setUpdateStatusInitialStep('allThreeCompleted');
-            } else if (hasFirstCompleted) {
-              setUpdateStatusInitialStep('paymentMode');
-            } else {
-              setUpdateStatusInitialStep('upload');
-            }
+            setScreen('vendorChats');
+          }}
+          onUpdateMilestoneStatus={(milestone) => {
+            setSelectedVendorMilestone(milestone ?? null);
+            setUpdateStatusInitialStep('upload');
             setScreen('vendorUpdateStatus');
           }}
-          onViewMilestoneDetail={() => {
-            const isAllTwo =
-              projectMilestones.some((m) => m.id === 'm-1' && m.completed) &&
-              projectMilestones.some((m) => m.id === 'm-2' && m.completed);
-            if (isAllTwo) {
-              setUpdateStatusInitialStep('allThreeCompleted');
-            } else {
-              setUpdateStatusInitialStep('paymentMode');
-            }
+          onViewMilestoneDetail={(milestone) => {
+            setSelectedVendorMilestone(milestone);
+            setUpdateStatusInitialStep('paymentMode');
             setScreen('vendorUpdateStatus');
           }}
           onViewProjectDetails={() => {
+            setSelectedDetailsProjectCode(
+              selectedVendorProject?.code || selectedVendorProject?.id,
+            );
+            setSelectedDetailsIsVendor(true);
             setProjectDetailsPreviousScreen('vendorProjectDetails');
             setScreen('projectDetails');
           }}
@@ -1436,109 +1526,19 @@ function AppContent() {
       ) : screen === 'vendorUpdateStatus' ? (
         <UpdateStatusScreen
           project={selectedVendorProject}
+          projectCode={selectedVendorProject?.code || selectedVendorProject?.id}
+          milestone={selectedVendorMilestone}
           initialStep={updateStatusInitialStep}
-          isMilestoneCompleted={projectMilestones.some((m) => m.id === 'm-1' && m.completed)}
-          isAllThreeCompleted={
-            projectMilestones.some((m) => m.id === 'm-1' && m.completed) &&
-            projectMilestones.some((m) => m.id === 'm-2' && m.completed)
-          }
           onBack={() => setScreen('vendorProjectDetails')}
-          onNeedHelp={() => setScreen('chats')}
-          onCheckRevenue={() => setScreen('vendorDashboard')}
+          onNeedHelp={() => setScreen('vendorChats')}
+          onCheckRevenue={() => {
+            setVendorRevenuePreviousScreen('vendorUpdateStatus');
+            setScreen('vendorMyRevenue');
+          }}
           onContinue={() => {
             setScreen('vendorSubmitApproval');
           }}
-          onMarkAsCompleted={(details) => {
-            const hasFirstCompleted = projectMilestones.some(
-              (m) => m.id === 'm-1' && m.completed,
-            );
-            if (hasFirstCompleted) {
-              setProjectMilestones([
-                {
-                  id: 'm-1',
-                  title: 'Advance',
-                  subtitle: '12 Aug • Receipt available',
-                  date: '12 Aug',
-                  linkText: 'Receipt available',
-                  linkAction: 'receiptAvailable',
-                  amount: '₹1,35,000',
-                  percentage: '50%',
-                  completed: true,
-                },
-                {
-                  id: 'm-2',
-                  title: 'Material Delivery',
-                  subtitle: '12 Aug • Receipt available',
-                  date: '12 Aug',
-                  linkText: 'Receipt available',
-                  linkAction: 'receiptAvailable',
-                  amount: '₹1,08,000',
-                  percentage: '40%',
-                  completed: true,
-                },
-                {
-                  id: 'm-3',
-                  title: 'Installation Complete',
-                  subtitle: 'Due on completion of current stage',
-                  amount: '₹13,500',
-                  percentage: '5%',
-                  completed: false,
-                },
-                {
-                  id: 'm-4',
-                  title: 'Final approval',
-                  subtitle: 'Released after your OTP handover',
-                  amount: '₹13,500',
-                  percentage: '5%',
-                  completed: false,
-                },
-              ]);
-            } else {
-              const isPartial = details ? details.paymentType === 'partial' : true;
-              const remaining = details?.remainingBalance || (isPartial ? '₹70,000' : '');
-
-              setProjectMilestones([
-                {
-                  id: 'm-1',
-                  title: 'Advance',
-                  subtitle: '12 Aug • View Detail',
-                  date: '12 Aug',
-                  linkText: 'View Detail',
-                  linkAction: 'viewDetail',
-                  amount: '₹1,35,000',
-                  percentage: '50%',
-                  completed: true,
-                  remainingBalance: isPartial ? remaining : undefined,
-                },
-                {
-                  id: 'm-2',
-                  title: 'Material Delivery',
-                  subtitle: '12 Aug • Receipt available',
-                  date: '12 Aug',
-                  linkText: 'Receipt available',
-                  linkAction: 'receiptAvailable',
-                  amount: '₹1,08,000',
-                  percentage: '40%',
-                  completed: false,
-                },
-                {
-                  id: 'm-3',
-                  title: 'Installation Complete',
-                  subtitle: 'Due on completion of current stage',
-                  amount: '₹13,500',
-                  percentage: '5%',
-                  completed: false,
-                },
-                {
-                  id: 'm-4',
-                  title: 'Final approval',
-                  subtitle: 'Released after your OTP handover',
-                  amount: '₹13,500',
-                  percentage: '5%',
-                  completed: false,
-                },
-              ]);
-            }
+          onMarkAsCompleted={() => {
             setScreen('milestoneCompleted');
           }}
         />
@@ -1548,13 +1548,14 @@ function AppContent() {
         />
       ) : screen === 'vendorSubmitApproval' ? (
         <SubmitForApprovalScreen
+          projectCode={selectedVendorProject?.code || selectedVendorProject?.id}
           onBack={() => setScreen('vendorUpdateStatus')}
           onNo={() => setScreen('vendorProjectDetails')}
           onYesContinue={() => setScreen('vendorCompletionOtp')}
-          onUploadDocuments={() => { }}
         />
       ) : screen === 'vendorCompletionOtp' ? (
         <CompletionOtpScreen
+          code={selectedVendorProject?.code || selectedVendorProject?.id || ''}
           onBack={() => setScreen('vendorSubmitApproval')}
           onVerifySuccess={() => {
             setProjectMilestones((prev) =>
@@ -1586,77 +1587,41 @@ function AppContent() {
         />
       ) : screen === 'vendorAmcProjectDetails' ? (
         <VendorAMCProjectDetailsScreen
-          project={selectedVendorProject}
-          visits={amcVisits}
-          onToggleVisit={(id) => {
-            setAmcVisits((prev) =>
-              prev.map((v) => (v.id === id ? { ...v, completed: !v.completed } : v))
-            );
-          }}
           onScheduleVisit={() => setScreen('vendorAmcScheduleVisit')}
           onBack={() => setScreen('vendorMyProjects')}
-          onChat={() => setScreen('vendorChats')}
-          onUpdateVisitStatus={() => setScreen('vendorAmcUpdateVisitStatus')}
-          onViewProjectDetails={() => {
-            setProjectDetailsPreviousScreen('vendorAmcProjectDetails');
-            setScreen('projectDetails');
-          }}
-          onRaiseDispute={() => setScreen('reportProject')}
-          onNeedHelp={() => setScreen('vendorChats')}
+          onCompleteVisit={() => setScreen('vendorAmcUpdateVisitStatus')}
         />
       ) : screen === 'vendorAmcScheduleVisit' ? (
         <VendorAMCScheduleVisitScreen
-          project={selectedVendorProject}
+          contractId={selectedVendorProject?.id}
           onBack={() => setScreen('vendorAmcProjectDetails')}
-          onSubmit={() => setScreen('vendorAmcVisitScheduledSuccess')}
+          onSchedule={() => setScreen('vendorAmcVisitScheduledSuccess')}
         />
       ) : screen === 'vendorAmcVisitScheduledSuccess' ? (
         <VendorAMCVisitScheduledSuccessScreen
-          onGoBack={() => {
+          onBack={() => {
             setAmcVisits(SCHEDULED_AMC_VISITS);
             setScreen('vendorAmcProjectDetails');
           }}
         />
       ) : screen === 'vendorAmcUpdateVisitStatus' ? (
         <VendorAMCUpdateVisitStatusScreen
-          project={selectedVendorProject}
-          currentVisitNumber={2}
-          completedVisitsCount={amcVisits.filter((v) => v.completed).length}
-          totalVisitsCount={amcVisits.length || 6}
           onBack={() => setScreen('vendorAmcProjectDetails')}
-          onCompleteVisit={(data) => {
-            const rawDate = data?.nextVisitDate?.trim();
-            let formattedDate = '26 Sep';
-            if (rawDate) {
-              const parts = rawDate.split(/[/.-]/);
-              if (parts.length >= 2) {
-                const day = parseInt(parts[0], 10);
-                const monthNum = parseInt(parts[1], 10) - 1;
-                const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-                if (!isNaN(day) && monthNum >= 0 && monthNum < 12) {
-                  formattedDate = `${day} ${months[monthNum]}`;
-                } else {
-                  formattedDate = rawDate;
-                }
-              } else {
-                formattedDate = rawDate;
-              }
-            }
-
+          onUpdateStatus={() => {
             setAmcVisits((prev) =>
               prev.map((v) => {
                 if (v.id === 'v-2') {
                   return {
                     ...v,
                     completed: true,
-                    subtitle: formattedDate,
+                    subtitle: '26 Sep',
                     statusBadge: 'You Scheduled',
                   };
                 }
                 if (v.id === 'v-3') {
                   return {
                     ...v,
-                    subtitle: formattedDate,
+                    subtitle: '26 Sep',
                     statusBadge: 'You Scheduled',
                   };
                 }
@@ -1676,7 +1641,7 @@ function AppContent() {
           userName={customerName}
           userAvatarUrl={customerAvatarUrl}
           onOpenNotifications={() => setScreen('notifications')}
-          onPostRequirement={() => setScreen('postRequirement')}
+          onPostRequirement={openPostRequirementWizard}
           onNavigateProjects={() => setScreen('myProjects')}
           onOpenChats={() => setScreen('chats')}
           onOpenProfile={() => setScreen('customerProfile')}
@@ -1684,7 +1649,7 @@ function AppContent() {
       ) : screen === 'myProjects' ? (
         <RequestScreen
           onNavigateHome={() => setScreen('dashboard')}
-          onPostRequirement={() => setScreen('postRequirement')}
+          onPostRequirement={openPostRequirementWizard}
           onOpenPending={() => setScreen('pendingProjects')}
           onOpenAwaitingBids={() => setScreen('awaitingBids')}
           onOpenOngoing={() => setScreen('ongoingProjects')}
@@ -1694,25 +1659,20 @@ function AppContent() {
           onOpenProfile={() => setScreen('customerProfile')}
           onOpenReview={() => setScreen('requestReview')}
           onOpenUnderReview={() => setScreen('recommendation')}
-          onCardPress={(proj: any) => {
-            setSelectedVendorProject({
-              id: proj.id || 'proj-1',
-              title: proj.title || 'Solar Array - 10 kW',
-              subtitle: proj.specs || proj.subtitle || '5 kW • Residential • Chandigarh',
-              category: 'new_jobs',
-              status: 'ongoing',
-              progress: 0,
-              progressLabel: '0% Completed',
-            });
-            setProjectMilestones(INITIAL_PROJECT_MILESTONES);
-            setVendorProjectDetailsPreviousScreen('myProjects');
-            setScreen('vendorProjectDetails');
+          onRepostRequirement={(detail) => openPrefilledWizard(detail, 'edit')}
+          onCardPress={(req) => {
+            setSelectedDetailsProjectCode(undefined);
+            setSelectedDetailsIsVendor(false);
+            setSelectedRequirementId(req.id);
+            setSelectedRequirementTitle(req.title);
+            setProjectDetailsPreviousScreen('myProjects');
+            setScreen('projectDetails');
           }}
         />
       ) : screen === 'pendingProjects' ? (
         <PendingScreen
           onNavigateHome={() => setScreen('dashboard')}
-          onPostRequirement={() => setScreen('postRequirement')}
+          onPostRequirement={openPostRequirementWizard}
           onOpenRequests={() => setScreen('myProjects')}
           onOpenAwaitingBids={() => setScreen('awaitingBids')}
           onOpenOngoing={() => setScreen('ongoingProjects')}
@@ -1720,7 +1680,11 @@ function AppContent() {
           onOpenCancelled={() => setScreen('cancelledProjects')}
           onOpenChats={() => setScreen('chats')}
           onOpenProfile={() => setScreen('customerProfile')}
-          onCardPress={() => {
+          onCardPress={(req) => {
+            setSelectedDetailsProjectCode(undefined);
+            setSelectedDetailsIsVendor(false);
+            setSelectedRequirementId(req.id);
+            setSelectedRequirementTitle(req.title);
             setProjectDetailsPreviousScreen('pendingProjects');
             setScreen('projectDetails');
           }}
@@ -1728,7 +1692,7 @@ function AppContent() {
       ) : screen === 'awaitingBids' ? (
         <AwaitingBidsScreen
           onNavigateHome={() => setScreen('dashboard')}
-          onPostRequirement={() => setScreen('postRequirement')}
+          onPostRequirement={openPostRequirementWizard}
           onOpenRequests={() => setScreen('myProjects')}
           onOpenPending={() => setScreen('pendingProjects')}
           onOpenOngoing={() => setScreen('ongoingProjects')}
@@ -1736,12 +1700,16 @@ function AppContent() {
           onOpenCancelled={() => setScreen('cancelledProjects')}
           onOpenChats={() => setScreen('chats')}
           onOpenProfile={() => setScreen('customerProfile')}
-          onCardPress={() => setScreen('bidsReceived')}
+          onCardPress={(req) => {
+            setSelectedRequirementId(req.id);
+            setSelectedRequirementTitle(req.title);
+            setScreen('bidsReceived');
+          }}
         />
       ) : screen === 'ongoingProjects' ? (
         <OngoingScreen
           onNavigateHome={() => setScreen('dashboard')}
-          onPostRequirement={() => setScreen('postRequirement')}
+          onPostRequirement={openPostRequirementWizard}
           onOpenRequests={() => setScreen('myProjects')}
           onOpenPending={() => setScreen('pendingProjects')}
           onOpenAwaitingBids={() => setScreen('awaitingBids')}
@@ -1751,6 +1719,7 @@ function AppContent() {
           onOpenProfile={() => setScreen('customerProfile')}
           onCardPress={(proj) => {
             setSelectedOngoingProject({
+              code: proj.code,
               title: proj.title.replace(/\n/g, ' '),
               progressPercent: proj.progressPercent,
             });
@@ -1760,11 +1729,20 @@ function AppContent() {
       ) : screen === 'customerOngoingDetails' ? (
         <ProjectCompletedScreen
           onBack={() => setScreen('ongoingProjects')}
-          projectTitle={selectedOngoingProject?.title || 'Rooftop Solar'}
-          progressPercent={selectedOngoingProject?.progressPercent ?? 65}
-          onChat={() => setScreen('chats')}
-          onViewVendorProfile={() => setScreen('vendorProfile')}
+          projectTitle={selectedOngoingProject?.title || 'Solar Project'}
+          projectCode={selectedOngoingProject?.code}
+          progressPercent={selectedOngoingProject?.progressPercent ?? 0}
+          onChat={() => {
+            setInitialChatProjectCode(selectedOngoingProject?.code);
+            setScreen('chats');
+          }}
+          onViewVendorProfile={(vendorId) => {
+            setSelectedVendor(null);
+            setSelectedVendorProfileId(vendorId);
+            setScreen('vendorProfile');
+          }}
           onCancelProject={() => {
+            setSelectedCancelProjectCode(selectedOngoingProject?.code);
             setCancelProjectPreviousScreen('customerOngoingDetails');
             setScreen('cancelProject');
           }}
@@ -1773,7 +1751,7 @@ function AppContent() {
       ) : screen === 'completedProjects' ? (
         <CompletedScreen
           onNavigateHome={() => setScreen('dashboard')}
-          onPostRequirement={() => setScreen('postRequirement')}
+          onPostRequirement={openPostRequirementWizard}
           onOpenRequests={() => setScreen('myProjects')}
           onOpenPending={() => setScreen('pendingProjects')}
           onOpenAwaitingBids={() => setScreen('awaitingBids')}
@@ -1785,7 +1763,8 @@ function AppContent() {
       ) : screen === 'cancelledProjects' ? (
         <CancelledScreen
           onNavigateHome={() => setScreen('dashboard')}
-          onPostRequirement={() => setScreen('postRequirement')}
+          onPostRequirement={openPostRequirementWizard}
+          onRepostRequirement={(detail) => openPrefilledWizard(detail, 'edit')}
           onOpenRequests={() => setScreen('myProjects')}
           onOpenPending={() => setScreen('pendingProjects')}
           onOpenAwaitingBids={() => setScreen('awaitingBids')}
@@ -1796,6 +1775,8 @@ function AppContent() {
         />
       ) : screen === 'chats' ? (
         <ChatScreen
+          initialProjectCode={initialChatProjectCode}
+          onClearInitialTarget={() => setInitialChatProjectCode(undefined)}
           onNavigateHome={() => setScreen('dashboard')}
           onNavigateProjects={() => setScreen('myProjects')}
           onPostRequirement={() => setScreen('postRequirement')}
@@ -1827,29 +1808,37 @@ function AppContent() {
         />
       ) : screen === 'bidsReceived' ? (
         <BidsReceivedScreen
+          requirementId={selectedRequirementId}
+          projectSubtitle={selectedRequirementTitle}
           onBack={() => setScreen('awaitingBids')}
           onUnlockBids={() => setScreen('unlockBids')}
           onAskQuestion={() => setScreen('chats')}
           onNeedHelp={() => setScreen('chats')}
-          onFinalize={() => {
-            setSelectedVendor(null);
+          onFinalize={(bid) => {
+            setSelectedVendor((bid as BidItem) ?? null);
             setScreen('confirmProceed');
           }}
-          onSelectVendor={() => {
-            setSelectedVendor(null);
+          onSelectVendor={(bid) => {
+            setSelectedVendorProfileId(undefined);
+            setSelectedVendor((bid as BidItem) ?? null);
             setScreen('vendorProfile');
           }}
           onViewProjectDetails={() => {
+            setSelectedDetailsProjectCode(undefined);
+            setSelectedDetailsIsVendor(false);
             setProjectDetailsPreviousScreen('bidsReceived');
             setScreen('projectDetails');
           }}
           onCancelProject={() => {
+            setSelectedCancelProjectCode(undefined);
             setCancelProjectPreviousScreen('bidsReceived');
             setScreen('cancelProject');
           }}
         />
       ) : screen === 'unlockBids' ? (
         <UnlockBidsScreen
+          requirementId={selectedRequirementId}
+          projectSubtitle={selectedRequirementTitle}
           onBack={() => setScreen('bidsReceived')}
           onAskQuestion={() => setScreen('chats')}
           onNeedHelp={() => setScreen('chats')}
@@ -1862,10 +1851,13 @@ function AppContent() {
             setScreen('vendorProfile');
           }}
           onViewProjectDetails={() => {
+            setSelectedDetailsProjectCode(undefined);
+            setSelectedDetailsIsVendor(false);
             setProjectDetailsPreviousScreen('unlockBids');
             setScreen('projectDetails');
           }}
           onCancelProject={() => {
+            setSelectedCancelProjectCode(undefined);
             setCancelProjectPreviousScreen('unlockBids');
             setScreen('cancelProject');
           }}
@@ -1873,18 +1865,46 @@ function AppContent() {
       ) : screen === 'confirmProceed' ? (
         <ConfirmProceedScreen
           bid={selectedVendor}
-          onBack={() => setScreen('unlockBids')}
+          onBack={() => setScreen('bidsReceived')}
           onPayNow={() => setScreen('myProjects')}
+          onConflictRefreshProjects={() => setScreen('ongoingProjects')}
         />
       ) : screen === 'vendorProfile' ? (
         <ProfileScreen
           vendor={selectedVendor}
-          onBack={() => setScreen('unlockBids')}
+          vendorId={selectedVendorProfileId}
+          onBack={() =>
+            setScreen(
+              selectedVendorProfileId && !selectedVendor
+                ? 'customerOngoingDetails'
+                : 'bidsReceived',
+            )
+          }
+          onFinalize={() => setScreen('confirmProceed')}
         />
       ) : screen === 'projectDetails' ? (
         <ProjectDetailsScreen
+          requirementId={
+            selectedDetailsProjectCode ? undefined : selectedRequirementId
+          }
+          projectCode={selectedDetailsProjectCode}
+          isVendor={selectedDetailsIsVendor}
           onBack={() => setScreen(projectDetailsPreviousScreen)}
-          onCancelProject={() => {
+          onEdit={(detail) => openPrefilledWizard(detail, 'edit')}
+          onDuplicate={(cloned) => openPrefilledWizard(cloned, 'edit')}
+          onViewBids={(detail) => {
+            setSelectedRequirementId(detail.id);
+            setSelectedRequirementTitle(detail.title);
+            setScreen('bidsReceived');
+          }}
+          onCancelProject={(detail) => {
+            if (detail) {
+              setSelectedCancelProjectCode(undefined);
+              setSelectedRequirementId(detail.id);
+              setSelectedRequirementTitle(detail.title);
+            } else if (selectedDetailsProjectCode) {
+              setSelectedCancelProjectCode(selectedDetailsProjectCode);
+            }
             setCancelProjectPreviousScreen('projectDetails');
             setScreen('cancelProject');
           }}
@@ -1892,6 +1912,15 @@ function AppContent() {
         />
       ) : screen === 'cancelProject' ? (
         <CancelProjectScreen
+          requirementId={
+            selectedCancelProjectCode ? undefined : selectedRequirementId
+          }
+          projectCode={selectedCancelProjectCode}
+          subtitle={
+            selectedCancelProjectCode
+              ? `${selectedOngoingProject?.title || 'Solar Project'} • ${selectedCancelProjectCode}`
+              : selectedRequirementTitle
+          }
           onBack={() => setScreen(cancelProjectPreviousScreen)}
           onSubmit={() => setScreen('myProjects')}
           onExplore={() => setScreen('myProjects')}
@@ -1907,54 +1936,237 @@ function AppContent() {
         />
       ) : screen === 'postRequirement' ? (
         <LocationScreen
-          initialSelection={requirementSelection ?? undefined}
-          onBack={() => setScreen('dashboard')}
-          onContinue={selection => {
+          headerTitle={
+            reqDraft.mode === 'edit' ? 'Edit Requirement' : 'Post Requirement'
+          }
+          initialSelection={
+            requirementSelection ?? {
+              title: reqDraft.title,
+              propertyType: reqDraft.propertyType,
+              systemTypes: reqDraft.systemTypes,
+            }
+          }
+          externalErrors={
+            reqStepErrors?.step === 'postRequirement'
+              ? reqStepErrors.errors
+              : undefined
+          }
+          bannerMessage={
+            reqStepErrors?.step === 'postRequirement'
+              ? reqStepErrors.message
+              : null
+          }
+          onDismissBanner={() => setReqStepErrors(null)}
+          onDraftChange={selection => {
             setRequirementSelection(selection);
+            updateReqDraft({
+              currentStep: 'postRequirement',
+              title: selection.title,
+              propertyType: selection.propertyType,
+              systemTypes: selection.systemTypes,
+            });
+          }}
+          onBack={() =>
+            setScreen(reqDraft.mode === 'edit' ? 'projectDetails' : 'dashboard')
+          }
+          onContinue={selection => {
+            setReqStepErrors(null);
+            setRequirementSelection(selection);
+            updateReqDraft({
+              currentStep: 'capacity',
+              title: selection.title,
+              propertyType: selection.propertyType,
+              systemTypes: selection.systemTypes,
+            });
             setScreen('capacity');
           }}
         />
       ) : screen === 'capacity' ? (
         <CapacityScreen
+          headerTitle={
+            reqDraft.mode === 'edit' ? 'Edit Requirement' : 'Post Requirement'
+          }
           sectionTitle={
-            requirementSelection?.systemTypes.includes('battery')
+            (requirementSelection?.systemTypes ?? reqDraft.systemTypes).includes(
+              'battery',
+            )
               ? 'For Battery'
               : 'For Solar'
           }
           unit={
-            requirementSelection?.systemTypes.includes('battery')
+            (requirementSelection?.systemTypes ?? reqDraft.systemTypes).includes(
+              'battery',
+            )
               ? 'kWh'
               : 'kWp'
           }
           initialOption={capacityOption}
           initialCapacity={capacityValue}
-          onBack={() => setScreen('postRequirement')}
-          onContinue={({ option, capacity }) => {
+          externalError={
+            reqStepErrors?.step === 'capacity' ? reqStepErrors.message : null
+          }
+          onDismissError={() => setReqStepErrors(null)}
+          onDraftChange={({ option, capacity }) => {
             setCapacityOption(option);
             setCapacityValue(capacity);
+            updateReqDraft({
+              currentStep: 'capacity',
+              capacityOption: option,
+              capacityKw: capacity,
+            });
+          }}
+          onBack={() => {
+            updateReqDraft({ currentStep: 'postRequirement' });
+            setScreen('postRequirement');
+          }}
+          onContinue={({ option, capacity }) => {
+            setReqStepErrors(null);
+            setCapacityOption(option);
+            setCapacityValue(capacity);
+            updateReqDraft({
+              currentStep: 'projectLocation',
+              capacityOption: option,
+              capacityKw: capacity,
+            });
             setScreen('projectLocation');
           }}
         />
       ) : screen === 'projectLocation' ? (
         <ProjectLocation
-          onBack={() => setScreen('capacity')}
-          onContinue={() => setScreen('projectPhotos')}
+          headerTitle={
+            reqDraft.mode === 'edit' ? 'Edit Requirement' : 'Post Requirement'
+          }
+          initialLocation={{
+            mode: reqDraft.locationMode,
+            state: reqDraft.state,
+            city: reqDraft.city,
+            area: reqDraft.area,
+            query: reqDraft.area,
+            pincode: reqDraft.pincode,
+          }}
+          externalErrors={
+            reqStepErrors?.step === 'projectLocation'
+              ? reqStepErrors.errors
+              : undefined
+          }
+          bannerMessage={
+            reqStepErrors?.step === 'projectLocation'
+              ? reqStepErrors.message
+              : null
+          }
+          onDismissBanner={() => setReqStepErrors(null)}
+          onDraftChange={loc => {
+            updateReqDraft({
+              currentStep: 'projectLocation',
+              locationMode: loc.mode,
+              state: loc.state,
+              city: loc.city,
+              area: loc.area,
+              pincode: loc.pincode,
+            });
+          }}
+          onBack={() => {
+            updateReqDraft({ currentStep: 'capacity' });
+            setScreen('capacity');
+          }}
+          onContinue={loc => {
+            setReqStepErrors(null);
+            updateReqDraft({
+              currentStep: 'projectPhotos',
+              locationMode: loc.mode,
+              state: loc.state,
+              city: loc.city,
+              area: loc.area,
+              pincode: loc.pincode,
+            });
+            setScreen('projectPhotos');
+          }}
         />
       ) : screen === 'projectPhotos' ? (
         <ProjectPhotoScreen
-          onBack={() => setScreen('projectLocation')}
-          onContinue={() => {
-            if (capacityOption === 'unknown') {
-              setScreen('payFees');
-            } else {
-              setScreen('projectRequirements');
+          headerTitle={
+            reqDraft.mode === 'edit' ? 'Edit Requirement' : 'Post Requirement'
+          }
+          capacityKnown={capacityOption === 'known'}
+          requirementId={
+            reqDraft.mode === 'edit' ? reqDraft.editingId : undefined
+          }
+          initialPhotos={reqDraft.photos}
+          initialBills={reqDraft.electricityBills}
+          initialNotes={reqDraft.notes}
+          externalErrors={
+            reqStepErrors?.step === 'projectPhotos'
+              ? reqStepErrors.errors
+              : undefined
+          }
+          bannerMessage={
+            reqStepErrors?.step === 'projectPhotos'
+              ? reqStepErrors.message
+              : null
+          }
+          onDismissBanner={() => setReqStepErrors(null)}
+          onDraftChange={({ photos, electricityBills, notes }) => {
+            updateReqDraft({
+              currentStep: 'projectPhotos',
+              photos,
+              electricityBills,
+              notes,
+            });
+          }}
+          onBack={() => {
+            updateReqDraft({ currentStep: 'projectLocation' });
+            setScreen('projectLocation');
+          }}
+          onContinue={({ photos, electricityBills, notes }) => {
+            setReqStepErrors(null);
+            const nextStep =
+              capacityOption === 'unknown' ? 'payFees' : 'projectRequirements';
+            if (nextStep === 'payFees') {
+              feePaymentKeyRef.current = paymentGateway.createPaymentKey();
+              pendingFeeRequirementIdRef.current = null;
             }
+            updateReqDraft({
+              currentStep: nextStep,
+              photos,
+              electricityBills,
+              notes,
+            });
+            setScreen(nextStep);
           }}
         />
       ) : screen === 'payFees' ? (
         <PayFeesScreen
-          onBack={() => setScreen('projectPhotos')}
-          onPayNow={() => setScreen('paymentSuccess')}
+          loading={reqSubmitLoading}
+          error={reqSubmitError}
+          onDismissError={() => setReqSubmitError(null)}
+          submitLabel={reqDraft.mode === 'edit' ? 'Save & Submit' : 'Pay Now'}
+          locationTitle={[reqDraft.city, reqDraft.state]
+            .filter(Boolean)
+            .join(', ')}
+          locationSubtitle={[reqDraft.area, reqDraft.pincode]
+            .filter(Boolean)
+            .join(' · ')}
+          systemTitle={formatSolutionTypesLabel(reqDraft.systemTypes)}
+          systemSubtitle={reqDraft.title}
+          propertyTitle={
+            reqDraft.propertyType
+              ? `${reqDraft.propertyType.charAt(0).toUpperCase() + reqDraft.propertyType.slice(1)} Property`
+              : 'Residential Property'
+          }
+          documents={[...reqDraft.photos, ...reqDraft.electricityBills].map(
+            f => ({
+              name: f.name,
+              size: f.size
+                ? `${Math.max(1, Math.round(f.size / 1024))} KB`
+                : 'Attached',
+            }),
+          )}
+          notes={reqDraft.notes}
+          onBack={() => {
+            updateReqDraft({ currentStep: 'projectPhotos' });
+            setScreen('projectPhotos');
+          }}
+          onPayNow={handleSubmitRequirement}
           onEditLocation={() => setScreen('projectLocation')}
           onEditSpecifications={() => setScreen('postRequirement')}
           onEditDocuments={() => setScreen('projectPhotos')}
@@ -1963,8 +2175,31 @@ function AppContent() {
         <PaymentSuccessScreen onExplore={() => setScreen('dashboard')} />
       ) : screen === 'projectRequirements' ? (
         <ProjectRequirementsScreen
-          onBack={() => setScreen('projectPhotos')}
-          onPost={() => setScreen('underReview')}
+          data={{
+            title: reqDraft.title,
+            propertyType: reqDraft.propertyType,
+            systemTypes: reqDraft.systemTypes,
+            solarCapacity: reqDraft.capacityKw,
+            state: reqDraft.state,
+            city: reqDraft.city,
+            area: reqDraft.area,
+            pincode: reqDraft.pincode,
+            photos: reqDraft.photos,
+            notes: reqDraft.notes,
+          }}
+          loading={reqSubmitLoading}
+          error={reqSubmitError}
+          submitLabel={reqDraft.mode === 'edit' ? 'Save Changes' : 'Post Project'}
+          onDismissError={() => setReqSubmitError(null)}
+          onBack={() => {
+            updateReqDraft({ currentStep: 'projectPhotos' });
+            setScreen('projectPhotos');
+          }}
+          onEditLocation={() => setScreen('projectLocation')}
+          onEditSystemSize={() => setScreen('capacity')}
+          onEditSpecifications={() => setScreen('postRequirement')}
+          onEditDocuments={() => setScreen('projectPhotos')}
+          onPost={handleSubmitRequirement}
         />
       ) : screen === 'underReview' ? (
         <UnderReviewScreen onExplore={() => setScreen('dashboard')} />
@@ -2001,7 +2236,9 @@ export default function App() {
       <LanguageProvider>
         <SettingsProvider>
           <AuthProvider>
-            <AppContent />
+            <ChatProvider>
+              <AppContent />
+            </ChatProvider>
           </AuthProvider>
         </SettingsProvider>
       </LanguageProvider>

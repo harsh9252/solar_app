@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  ActivityIndicator,
   Keyboard,
   KeyboardAvoidingView,
   KeyboardTypeOptions,
@@ -14,6 +15,14 @@ import {
 } from 'react-native';
 import { ArrowLeft } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import StatusBanner from '../../components/common/StatusBanner';
+import {
+  addBankAccount,
+  getVendorErrorMessage,
+  IFSC_REGEX,
+  updateBankAccount,
+} from '../../../api/vendor';
+import { fieldErrors } from '../../../api/errors';
 
 const GREEN = '#007E3E';
 const INK = '#3E3E3E';
@@ -50,12 +59,19 @@ export type BankAccountDetails = {
 };
 
 // ─── Validation helpers ────────────────────────────────────────────────
-const IFSC_REGEX = /^[A-Z]{4}0[A-Z0-9]{6}$/;
+const isMaskedAccount = (v: string) => /[X*•]/i.test(v);
 
-const validateField = (field: keyof BankAccountDetails, value: string) => {
+const validateField = (
+  field: keyof BankAccountDetails,
+  value: string,
+  mode: 'edit' | 'add' = 'add',
+) => {
   const trimmed = value.trim();
   switch (field) {
     case 'accountNumber': {
+      if (mode === 'edit' && isMaskedAccount(trimmed)) {
+        return undefined;
+      }
       const digits = trimmed.replace(/\D/g, '');
       if (!trimmed) return 'Please enter bank account number';
       if (digits.length < 9 || digits.length > 18)
@@ -138,6 +154,7 @@ function Field({
       >
         <TextInput
           ref={inputRef}
+          accessibilityLabel={label}
           style={styles.input}
           value={value}
           onChangeText={onChangeText}
@@ -166,9 +183,10 @@ function Field({
 
 export type VendorBankAccountDetailsScreenProps = {
   mode: 'edit' | 'add';
-  initialValue?: BankAccountDetails;
+  accountId?: string;
+  initialValue?: BankAccountDetails & { id?: string };
   onBack?: () => void;
-  onSave?: (details: BankAccountDetails) => void;
+  onSave?: (details: BankAccountDetails & { id?: string }) => void;
 };
 
 const EMPTY: BankAccountDetails = {
@@ -180,6 +198,7 @@ const EMPTY: BankAccountDetails = {
 
 export default function VendorBankAccountDetailsScreen({
   mode,
+  accountId,
   initialValue,
   onBack,
   onSave,
@@ -204,6 +223,8 @@ export default function VendorBankAccountDetailsScreen({
   );
 
   const [errors, setErrors] = useState<Record<string, string | undefined>>({});
+  const [submitting, setSubmitting] = useState(false);
+  const [apiError, setApiError] = useState<string | null>(null);
 
   const values: BankAccountDetails = {
     accountNumber,
@@ -213,10 +234,10 @@ export default function VendorBankAccountDetailsScreen({
   };
 
   const isFormValid =
-    !validateField('accountNumber', accountNumber) &&
-    !validateField('holderName', holderName) &&
-    !validateField('ifsc', ifsc) &&
-    !validateField('bankName', bankName);
+    !validateField('accountNumber', accountNumber, mode) &&
+    !validateField('holderName', holderName, mode) &&
+    !validateField('ifsc', ifsc, mode) &&
+    !validateField('bankName', bankName, mode);
 
   const performScrollToKey = (key: string | null) => {
     if (!key) return;
@@ -258,16 +279,20 @@ export default function VendorBankAccountDetailsScreen({
 
   const makeBlur = (field: keyof BankAccountDetails, value: string) => () => {
     if (value.trim()) {
-      setErrors((prev) => ({ ...prev, [field]: validateField(field, value) }));
+      setErrors((prev) => ({
+        ...prev,
+        [field]: validateField(field, value, mode),
+      }));
     }
   };
 
-  const handleSave = () => {
+  const handleSave = async () => {
+    if (submitting) return;
     Keyboard.dismiss();
     const next: Record<string, string | undefined> = {};
     let valid = true;
     (Object.keys(values) as Array<keyof BankAccountDetails>).forEach((key) => {
-      const err = validateField(key, values[key]);
+      const err = validateField(key, values[key], mode);
       if (err) {
         next[key] = err;
         valid = false;
@@ -276,12 +301,63 @@ export default function VendorBankAccountDetailsScreen({
     setErrors(next);
     if (!valid) return;
 
-    onSave?.({
-      accountNumber: accountNumber.trim(),
-      holderName: holderName.trim(),
-      ifsc: ifsc.trim().toUpperCase(),
-      bankName: bankName.trim(),
-    });
+    setSubmitting(true);
+    setApiError(null);
+    const trimmedAccount = accountNumber.trim();
+    const cleanIfsc = ifsc.trim().toUpperCase();
+    const cleanHolder = holderName.trim();
+    const cleanBank = bankName.trim();
+    const targetId = accountId ?? initialValue?.id;
+
+    try {
+      const saved =
+        mode === 'edit' && targetId
+          ? await updateBankAccount(targetId, {
+              ...(!isMaskedAccount(trimmedAccount)
+                ? { accountNumber: trimmedAccount }
+                : {}),
+              accountHolderName: cleanHolder,
+              ifscCode: cleanIfsc,
+              bankName: cleanBank,
+            })
+          : await addBankAccount({
+              accountNumber: trimmedAccount,
+              accountHolderName: cleanHolder,
+              ifscCode: cleanIfsc,
+              bankName: cleanBank,
+            });
+
+      onSave?.({
+        id: saved.id || targetId,
+        accountNumber: saved.maskedAccountNumber,
+        holderName: saved.holderName || cleanHolder,
+        ifsc: saved.ifsc || cleanIfsc,
+        bankName: saved.bankName || cleanBank,
+      });
+    } catch (err) {
+      const mapped = fieldErrors(err);
+      const nextErrs: Record<string, string | undefined> = {};
+      if (mapped.accountNumber || mapped.account_number) {
+        nextErrs.accountNumber = mapped.accountNumber ?? mapped.account_number;
+      }
+      if (mapped.accountHolderName || mapped.account_holder_name || mapped.holderName) {
+        nextErrs.holderName =
+          mapped.accountHolderName ?? mapped.account_holder_name ?? mapped.holderName;
+      }
+      if (mapped.ifscCode || mapped.ifsc_code || mapped.ifsc) {
+        nextErrs.ifsc = mapped.ifscCode ?? mapped.ifsc_code ?? mapped.ifsc;
+      }
+      if (mapped.bankName || mapped.bank_name) {
+        nextErrs.bankName = mapped.bankName ?? mapped.bank_name;
+      }
+      if (Object.keys(nextErrs).length > 0) {
+        setErrors(nextErrs);
+      } else {
+        setApiError(getVendorErrorMessage(err));
+      }
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -404,21 +480,38 @@ export default function VendorBankAccountDetailsScreen({
             />
           </View>
 
+          {apiError ? (
+            <StatusBanner
+              message={apiError}
+              variant="error"
+              onDismiss={() => setApiError(null)}
+              style={{ marginTop: 14 }}
+            />
+          ) : null}
+
           {/* Save / Submit — pinned to the bottom of the screen */}
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={mode === 'edit' ? 'Save changes' : 'Submit details'}
-            disabled={!isFormValid}
+            accessibilityState={{
+              disabled: !isFormValid || submitting,
+              busy: submitting,
+            }}
+            disabled={!isFormValid || submitting}
             onPress={handleSave}
             style={({ pressed }) => [
               styles.saveBtn,
-              !isFormValid && styles.saveBtnDisabled,
-              pressed && isFormValid && styles.pressed,
+              (!isFormValid || submitting) && styles.saveBtnDisabled,
+              pressed && isFormValid && !submitting && styles.pressed,
             ]}
           >
-            <Text style={styles.saveBtnText}>
-              {mode === 'edit' ? 'Save Changes' : 'Submit Details'}
-            </Text>
+            {submitting ? (
+              <ActivityIndicator size="small" color="#FFFFFF" />
+            ) : (
+              <Text style={styles.saveBtnText}>
+                {mode === 'edit' ? 'Save Changes' : 'Submit Details'}
+              </Text>
+            )}
           </Pressable>
         </ScrollView>
       </KeyboardAvoidingView>

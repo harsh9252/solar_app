@@ -1,8 +1,9 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   Image,
   Platform,
   Pressable,
+  RefreshControl,
   ScrollView,
   StatusBar,
   StyleSheet,
@@ -18,7 +19,7 @@ import {
   Clock,
   FileText,
   Home,
-  MessageSquare,
+  Lock,
   MoreHorizontal,
   Plus,
   ShoppingBag,
@@ -31,6 +32,22 @@ import {
 } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Defs, LinearGradient, Path, RadialGradient, Rect, Stop } from 'react-native-svg';
+import { useSettings } from '../../../controllers/SettingsContext';
+import { useVendorStatus } from '../../../hooks/useVendorStatus';
+import {
+  getCachedVendorProfile,
+  getVendorProfile,
+  type VendorProfile,
+} from '../../../api/vendor';
+import {
+  getOpportunities,
+  saveOpportunity,
+  unsaveOpportunity,
+  type VendorOpportunity,
+} from '../../../api/bids';
+import { getVendorSummary, type VendorSummary } from '../../../api/payments';
+import StatusBanner from '../../components/common/StatusBanner';
+import ChatTabIcon from '../../components/common/ChatTabIcon';
 import VendorB2BDashboardScreen from './B2B/VendorB2BDashboardScreen';
 
 function DocumentBadgeIcon() {
@@ -90,6 +107,8 @@ const BID_PROFILES = [
 
 export type VendorDashboardScreenProps = {
   onOpenNotifications?: () => void;
+  onCompleteKyc?: () => void;
+  onOpenRevenue?: () => void;
   onViewAllOpportunities?: (filter?: 'All' | 'New' | 'Pending' | 'Won' | 'Lost') => void;
   onViewAllAMC?: () => void;
   onViewAllDLP?: () => void;
@@ -108,6 +127,8 @@ export type VendorDashboardScreenProps = {
 
 export default function VendorDashboardScreen({
   onOpenNotifications,
+  onCompleteKyc,
+  onOpenRevenue,
   onViewAllOpportunities,
   onViewAllAMC,
   onViewAllDLP,
@@ -124,25 +145,138 @@ export default function VendorDashboardScreen({
   onNavigateProfile,
 }: VendorDashboardScreenProps) {
   const insets = useSafeAreaInsets();
+  const { refreshSettings } = useSettings();
+  const vendorStatus = useVendorStatus();
+  const [vendorProfile, setVendorProfile] = useState<VendorProfile | null>(() =>
+    getCachedVendorProfile(),
+  );
+  const [newJobOpps, setNewJobOpps] = useState<VendorOpportunity[]>([]);
+  const [amcOpps, setAmcOpps] = useState<VendorOpportunity[]>([]);
+  const [vendorSummary, setVendorSummary] = useState<VendorSummary | null>(null);
+  const [oppsLoading, setOppsLoading] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [b2bTab, setB2bTab] = useState<'B2C' | 'B2B'>('B2C');
+
+  const fetchDashboardOpportunities = useCallback(async () => {
+    if (!vendorStatus.canAccessOpportunities) {
+      setNewJobOpps([]);
+      setAmcOpps([]);
+      return;
+    }
+    setOppsLoading(true);
+    try {
+      const [jobsRes, amcRes] = await Promise.all([
+        getOpportunities({ category: 'new_jobs' }, 1, 5),
+        getOpportunities({ category: 'amc' }, 1, 5),
+      ]);
+      setNewJobOpps(jobsRes.items.filter(o => o.category === 'new_jobs'));
+      setAmcOpps(amcRes.items.filter(o => o.category === 'amc'));
+    } catch {
+      // Keep current list on transient error
+    } finally {
+      setOppsLoading(false);
+    }
+  }, [vendorStatus.canAccessOpportunities]);
+
+  useEffect(() => {
+    let active = true;
+    getVendorProfile()
+      .then(profile => {
+        if (active) setVendorProfile(profile);
+      })
+      .catch(() => {});
+    getVendorSummary()
+      .then(summary => {
+        if (active) setVendorSummary(summary);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    fetchDashboardOpportunities();
+  }, [fetchDashboardOpportunities]);
+
+  const handleRefresh = useCallback(async () => {
+    setRefreshing(true);
+    try {
+      await Promise.all([
+        refreshSettings(true),
+        vendorStatus.refresh(),
+        getVendorProfile()
+          .then(profile => setVendorProfile(profile))
+          .catch(() => {}),
+        getVendorSummary()
+          .then(summary => setVendorSummary(summary))
+          .catch(() => {}),
+        fetchDashboardOpportunities(),
+      ]);
+    } finally {
+      setRefreshing(false);
+    }
+  }, [fetchDashboardOpportunities, refreshSettings, vendorStatus]);
+
+  const companyName = vendorProfile?.companyName || 'SolarTech Solutions';
+  const monogram = companyName
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map(w => w[0]?.toUpperCase() ?? '')
+    .join('') || 'ST';
+  const ratingValue = vendorProfile?.rating ?? 4.8;
+  const reviewsValue = vendorProfile?.reviewsCount ?? 126;
+  const expValue = vendorProfile?.experience ?? 8;
+  const opportunitiesLocked = !vendorStatus.loading && !vendorStatus.canAccessOpportunities;
+
+  const guardedAction = (fn?: () => void) => {
+    if (opportunitiesLocked) {
+      if (!vendorStatus.isSuspended) {
+        onCompleteKyc?.();
+      }
+      return;
+    }
+    fn?.();
+  };
   const [activeFilter, setActiveFilter] = useState<'All' | 'New Jobs' | 'AMC' | 'DLP'>('All');
   const [activeBottomTab, setActiveBottomTab] = useState<'home' | 'jobs' | 'docs' | 'chats' | 'profile'>('home');
-  const [savedBids, setSavedBids] = useState<Record<string, boolean>>({
-    'bid-1': true,
-    'bid-2': true,
-    'amc-1': true,
-    'amc-2': false,
-  });
+  const [savedBids, setSavedBids] = useState<Record<string, boolean>>({});
 
-  const toggleSaveBid = (id: string) => {
+  const toggleSaveBid = async (id: string, opp?: VendorOpportunity) => {
+    if (opp) {
+      const targetId = opp.requirementId || opp.id;
+      const nextSaved = !opp.saved;
+      setNewJobOpps(prev =>
+        prev.map(o => (o.id === opp.id ? { ...o, saved: nextSaved } : o)),
+      );
+      setAmcOpps(prev =>
+        prev.map(o => (o.id === opp.id ? { ...o, saved: nextSaved } : o)),
+      );
+      try {
+        if (nextSaved) {
+          await saveOpportunity(targetId);
+        } else {
+          await unsaveOpportunity(targetId);
+        }
+      } catch {
+        setNewJobOpps(prev =>
+          prev.map(o => (o.id === opp.id ? { ...o, saved: !nextSaved } : o)),
+        );
+        setAmcOpps(prev =>
+          prev.map(o => (o.id === opp.id ? { ...o, saved: !nextSaved } : o)),
+        );
+      }
+      return;
+    }
     setSavedBids((prev) => ({ ...prev, [id]: !prev[id] }));
   };
 
   const filterOptions = [
     { key: 'All', label: 'All' },
-    { key: 'New Jobs', label: 'New Jobs (4)' },
-    { key: 'AMC', label: 'AMC (4)' },
-    { key: 'DLP', label: 'DLP(5)' },
+    { key: 'New Jobs', label: `New Jobs (${newJobOpps.length})` },
+    { key: 'AMC', label: `AMC (${amcOpps.length})` },
+    { key: 'DLP', label: 'DLP' },
   ];
 
   const isB2BMode = (b2bTab as string) === 'B2B';
@@ -177,6 +311,14 @@ export default function VendorDashboardScreen({
           styles.scrollContent,
           { paddingBottom: Math.max(insets.bottom, 16) + 100 },
         ]}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={handleRefresh}
+            tintColor={GREEN}
+            colors={[GREEN]}
+          />
+        }
         showsVerticalScrollIndicator={false}
       >
         {/* ==================================================================
@@ -210,19 +352,21 @@ export default function VendorDashboardScreen({
                     <Rect width="100%" height="100%" fill="url(#avatarLinear)" rx={24} />
                   </Svg>
                 </View>
-                <Text style={styles.avatarText}>ST</Text>
+                <Text style={styles.avatarText}>{monogram}</Text>
               </Pressable>
 
               {/* Vendor Title & Rating Col */}
               <View style={styles.vendorInfoCol}>
                 <Text style={styles.vendorTitle} numberOfLines={1}>
-                  SolarTech Solutions
+                  {companyName}
                 </Text>
 
                 {/* Rating Experience Row: width: 129, height: 16, gap: 2 */}
                 <View style={styles.ratingRow}>
                   <Star size={12} color="#F59E0B" fill="#F59E0B" />
-                  <Text style={styles.ratingText}>4.8 (126) • 8 yrs exp</Text>
+                  <Text style={styles.ratingText}>
+                    {ratingValue} ({reviewsValue}) • {expValue} yrs exp
+                  </Text>
                 </View>
               </View>
 
@@ -314,15 +458,24 @@ export default function VendorDashboardScreen({
             ) : (
             <View style={styles.statsCard}>
               {/* Total Revenue Header */}
-              <View style={styles.statsTopCol}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Total Revenue"
+                onPress={onOpenRevenue}
+                style={styles.statsTopCol}
+              >
                 <View style={styles.revenueHeaderRow}>
                   <Wallet size={16} color="#3E3E3E" strokeWidth={2} />
                   <Text style={styles.revenueLabel}>TOTAL REVENUE</Text>
                 </View>
 
-                {/* Amount: ₹12,45,000 (Bricolage Grotesque, 700, 32px) */}
-                <Text style={styles.revenueAmount}>₹12,45,000</Text>
-              </View>
+                {/* Live revenue from GET /payments/vendor/summary */}
+                <Text style={styles.revenueAmount}>
+                  {vendorSummary?.formattedGrossEarnings ??
+                    vendorSummary?.formattedAvailableBalance ??
+                    'Rs. 0'}
+                </Text>
+              </Pressable>
 
               <View style={styles.statsDivider} />
 
@@ -369,6 +522,43 @@ export default function VendorDashboardScreen({
             )}
           </View>
         </View>
+
+        {!vendorStatus.loading && vendorStatus.bannerMessage ? (
+          <View style={{ paddingHorizontal: 24, paddingTop: 14 }}>
+            <StatusBanner
+              message={vendorStatus.bannerMessage}
+              variant={vendorStatus.bannerVariant}
+              retryLabel={
+                vendorStatus.isSuspended
+                  ? undefined
+                  : vendorStatus.isRejected
+                    ? 'Resubmit KYC'
+                    : vendorStatus.isDraft
+                      ? 'Complete KYC'
+                      : 'View KYC'
+              }
+              onRetry={!vendorStatus.isSuspended ? onCompleteKyc : undefined}
+            />
+          </View>
+        ) : null}
+
+        {opportunitiesLocked ? (
+          <View style={styles.lockedCard}>
+            <Lock size={18} color="#B45309" strokeWidth={2.2} />
+            <View style={{ flex: 1, gap: 2 }}>
+              <Text style={styles.lockedTitle}>
+                {vendorStatus.isSuspended
+                  ? 'Account Suspended'
+                  : 'Verification pending'}
+              </Text>
+              <Text style={styles.lockedSubtitle}>
+                {vendorStatus.isSuspended
+                  ? 'Your vendor account is suspended. Contact support.'
+                  : 'Opportunities and bidding are locked until your KYC is approved.'}
+              </Text>
+            </View>
+          </View>
+        ) : null}
 
         {b2bTab === 'B2B' ? (
           <>
@@ -603,29 +793,7 @@ export default function VendorDashboardScreen({
         >
           {filterOptions.map((opt) => {
             const isActive = activeFilter === opt.key;
-            const isB2BMode = (b2bTab as string) === 'B2B';
-  if (isB2BMode) {
-    return (
-      <VendorB2BDashboardScreen
-        onSwitchToB2C={() => setB2bTab('B2C')}
-        onOpenNotifications={onOpenNotifications}
-        onViewAllOpportunities={onViewAllOpportunities}
-        onViewAllMarketplace={onViewAllMarketplace}
-        onPostRequirement={onPostRequirement}
-        onCreateAvailableWanted={onCreateAvailableWanted}
-        onViewDetails={onViewDetails}
-        onSubmitBid={onSubmitBid}
-        onNavigateHome={onNavigateHome}
-        onNavigateMarketplace={onNavigateMarketplace}
-        onNavigateJobs={onNavigateJobs}
-        onNavigateDocuments={onNavigateDocuments}
-        onNavigateChats={onNavigateChats}
-        onNavigateProfile={onNavigateProfile}
-      />
-    );
-  }
-
-  return (
+            return (
               <Pressable
                 key={opt.key}
                 accessibilityRole="tab"
@@ -681,182 +849,111 @@ export default function VendorDashboardScreen({
             </View>
           </Pressable>
 
-          {/* Bid Card 1 (main bid card layout: width: 342, height: 187, radius: 24, padding: 16) */}
-          <View style={styles.mainBidCard}>
-            <View style={styles.bidCardTopRow}>
-              {/* Sun icon in 52x52 container */}
-              <View style={styles.projectIconBox}>
-                <Sun size={24} color={GREEN} strokeWidth={2.2} />
-              </View>
+          {newJobOpps.length === 0 ? (
+            <View style={styles.mainBidCard}>
+              <Text style={styles.bidProjectSubtitle}>
+                {opportunitiesLocked
+                  ? 'Complete KYC approval to view eligible opportunities.'
+                  : oppsLoading
+                    ? 'Loading opportunities...'
+                    : 'No new opportunities available right now.'}
+              </Text>
+            </View>
+          ) : (
+            newJobOpps.slice(0, 2).map((opp) => {
+              const hasBid = Boolean(opp.existingBidId || opp.myBid);
+              return (
+                <View key={opp.id} style={styles.mainBidCard}>
+                  <View style={styles.bidCardTopRow}>
+                    <View style={styles.projectIconBox}>
+                      <Sun size={24} color={GREEN} strokeWidth={2.2} />
+                    </View>
 
-              {/* Title & Specs */}
-              <View style={styles.bidCardTitleCol}>
-                <Text style={styles.bidProjectTitle}>Solar Array - 10 kW</Text>
-                <View style={styles.subtitleRow}>
-                  <Text style={styles.bidProjectSubtitle}>5 kW</Text>
-                  <View style={styles.ellipseDot} />
-                  <Text style={styles.bidProjectSubtitle}>Residential</Text>
-                  <View style={styles.ellipseDot} />
-                  <Text style={styles.bidProjectSubtitle}>Chandigarh</Text>
+                    <View style={styles.bidCardTitleCol}>
+                      <Text style={styles.bidProjectTitle} numberOfLines={1}>
+                        {opp.title}
+                      </Text>
+                      <View style={styles.subtitleRow}>
+                        {opp.subtitle.split('•').map((part, idx, arr) => (
+                          <React.Fragment key={`${opp.id}-sub-${idx}`}>
+                            <Text style={styles.bidProjectSubtitle} numberOfLines={1}>
+                              {part.trim()}
+                            </Text>
+                            {idx < arr.length - 1 && <View style={styles.ellipseDot} />}
+                          </React.Fragment>
+                        ))}
+                      </View>
+                    </View>
+
+                    <Pressable
+                      hitSlop={8}
+                      accessibilityLabel={opp.saved ? 'Unsave project' : 'Save project'}
+                      accessibilityRole="button"
+                      onPress={() => toggleSaveBid(opp.id, opp)}
+                      style={styles.bookmarkBtn}
+                    >
+                      <Bookmark
+                        size={14}
+                        color="#F7B53A"
+                        fill={opp.saved ? '#F7B53A' : 'transparent'}
+                        strokeWidth={2}
+                      />
+                    </Pressable>
+                  </View>
+
+                  <View style={styles.bidMiddleRow}>
+                    <View style={styles.avatarStack}>
+                      <View style={[styles.bidsBadge, { marginLeft: 0 }]}>
+                        <Text style={styles.bidsBadgeText}>+{opp.bidsCount} bids</Text>
+                      </View>
+                    </View>
+
+                    <Pressable
+                      onPress={() => guardedAction(() => onViewDetails?.(opp))}
+                      style={styles.viewDocsBadge}
+                    >
+                      <DocumentBadgeIcon />
+                      <Text style={styles.viewDocsText}>View Documents</Text>
+                    </Pressable>
+                  </View>
+
+                  <View style={styles.cardDivider} />
+
+                  <View style={styles.bidActionsRow}>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="View Details"
+                      disabled={opportunitiesLocked}
+                      onPress={() => guardedAction(() => onViewDetails?.(opp))}
+                      style={({ pressed }) => [
+                        styles.viewDetailsBtn,
+                        opportunitiesLocked && { opacity: 0.45 },
+                        pressed && !opportunitiesLocked && styles.pressed,
+                      ]}
+                    >
+                      <Text style={styles.viewDetailsBtnText}>View Details</Text>
+                    </Pressable>
+
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={hasBid ? 'Edit Bid' : 'Submit Bid'}
+                      disabled={opportunitiesLocked}
+                      onPress={() => guardedAction(() => onSubmitBid?.(opp))}
+                      style={({ pressed }) => [
+                        styles.submitBidBtn,
+                        opportunitiesLocked && { opacity: 0.45 },
+                        pressed && !opportunitiesLocked && styles.pressed,
+                      ]}
+                    >
+                      <Text style={styles.submitBidBtnText}>
+                        {hasBid ? 'Edit Bid' : 'Submit Bid'}
+                      </Text>
+                    </Pressable>
+                  </View>
                 </View>
-              </View>
-
-              {/* Bookmark Save Button */}
-              <Pressable
-                hitSlop={8}
-                accessibilityLabel={savedBids['bid-1'] ? 'Unsave project' : 'Save project'}
-                accessibilityRole="button"
-                onPress={() => toggleSaveBid('bid-1')}
-                style={styles.bookmarkBtn}
-              >
-                <Bookmark
-                  size={14}
-                  color="#F7B53A"
-                  fill={savedBids['bid-1'] ? '#F7B53A' : 'transparent'}
-                  strokeWidth={2}
-                />
-              </Pressable>
-            </View>
-
-            {/* Middle Row: Avatars stack + Documents button */}
-            <View style={styles.bidMiddleRow}>
-              {/* Bidder Avatars Stack with real profile photos */}
-              <View style={styles.avatarStack}>
-                <Image
-                  source={{ uri: BID_PROFILES[0] }}
-                  style={[styles.bidProfileAvatar, { zIndex: 3 }]}
-                />
-                <Image
-                  source={{ uri: BID_PROFILES[1] }}
-                  style={[styles.bidProfileAvatar, { zIndex: 2, marginLeft: -8 }]}
-                />
-                <View style={styles.bidsBadge}>
-                  <Text style={styles.bidsBadgeText}>+4 bids</Text>
-                </View>
-              </View>
-
-              {/* View Documents Badge */}
-              <View style={styles.viewDocsBadge}>
-                <DocumentBadgeIcon />
-                <Text style={styles.viewDocsText}>View Documents</Text>
-              </View>
-            </View>
-
-            {/* Divider Line above View Details */}
-            <View style={styles.cardDivider} />
-
-            {/* Bottom Buttons: View Details (113x43) & Submit Bid (193x43) */}
-            <View style={styles.bidActionsRow}>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="View Details"
-                onPress={() => onViewDetails?.({ id: 'bid-1', title: 'Solar Array - 10 kW' })}
-                style={({ pressed }) => [
-                  styles.viewDetailsBtn,
-                  pressed && styles.pressed,
-                ]}
-              >
-                <Text style={styles.viewDetailsBtnText}>View Details</Text>
-              </Pressable>
-
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Submit Bid"
-                onPress={() => onSubmitBid?.({ id: 'bid-1', title: 'Solar Array - 10 kW' })}
-                style={({ pressed }) => [
-                  styles.submitBidBtn,
-                  pressed && styles.pressed,
-                ]}
-              >
-                <Text style={styles.submitBidBtnText}>Submit Bid</Text>
-              </Pressable>
-            </View>
-          </View>
-
-          {/* Bid Card 2 */}
-          <View style={styles.mainBidCard}>
-            <View style={styles.bidCardTopRow}>
-              <View style={styles.projectIconBox}>
-                <Sun size={24} color={GREEN} strokeWidth={2.2} />
-              </View>
-
-              <View style={styles.bidCardTitleCol}>
-                <Text style={styles.bidProjectTitle}>Solar Array - 10 kW</Text>
-                <View style={styles.subtitleRow}>
-                  <Text style={styles.bidProjectSubtitle}>5 kW</Text>
-                  <View style={styles.ellipseDot} />
-                  <Text style={styles.bidProjectSubtitle}>Residential</Text>
-                  <View style={styles.ellipseDot} />
-                  <Text style={styles.bidProjectSubtitle}>Chandigarh</Text>
-                </View>
-              </View>
-
-              <Pressable
-                hitSlop={8}
-                accessibilityLabel={savedBids['bid-2'] ? 'Unsave project' : 'Save project'}
-                accessibilityRole="button"
-                onPress={() => toggleSaveBid('bid-2')}
-                style={styles.bookmarkBtn}
-              >
-                <Bookmark
-                  size={14}
-                  color="#F7B53A"
-                  fill={savedBids['bid-2'] ? '#F7B53A' : 'transparent'}
-                  strokeWidth={2}
-                />
-              </Pressable>
-            </View>
-
-            <View style={styles.bidMiddleRow}>
-              <View style={styles.avatarStack}>
-                <Image
-                  source={{ uri: BID_PROFILES[0] }}
-                  style={[styles.bidProfileAvatar, { zIndex: 3 }]}
-                />
-                <Image
-                  source={{ uri: BID_PROFILES[1] }}
-                  style={[styles.bidProfileAvatar, { zIndex: 2, marginLeft: -8 }]}
-                />
-                <View style={styles.bidsBadge}>
-                  <Text style={styles.bidsBadgeText}>+4 bids</Text>
-                </View>
-              </View>
-
-              <View style={styles.viewDocsBadge}>
-                <DocumentBadgeIcon />
-                <Text style={styles.viewDocsText}>View Documents</Text>
-              </View>
-            </View>
-
-            {/* Divider Line above View Details */}
-            <View style={styles.cardDivider} />
-
-            <View style={styles.bidActionsRow}>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="View Details"
-                onPress={() => onViewDetails?.({ id: 'bid-2', title: 'Solar Array - 10 kW' })}
-                style={({ pressed }) => [
-                  styles.viewDetailsBtn,
-                  pressed && styles.pressed,
-                ]}
-              >
-                <Text style={styles.viewDetailsBtnText}>View Details</Text>
-              </Pressable>
-
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Submit Bid"
-                onPress={() => onSubmitBid?.({ id: 'bid-2', title: 'Solar Array - 10 kW' })}
-                style={({ pressed }) => [
-                  styles.submitBidBtn,
-                  pressed && styles.pressed,
-                ]}
-              >
-                <Text style={styles.submitBidBtnText}>Submit Bid</Text>
-              </Pressable>
-            </View>
-          </View>
+              );
+            })
+          )}
         </View>
 
         {/* ==================================================================
@@ -880,187 +977,114 @@ export default function VendorDashboardScreen({
             </View>
           </Pressable>
 
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={styles.horizontalCardsScroll}
-          >
-            {/* AMC Card 1 (new amc card layout: width: 296, height: 217, radius: 24, padding: 16) */}
-            <View style={styles.newAmcCard}>
-              <View style={styles.amcCardTopRow}>
-                {/* Circuit icon box */}
-                <View style={styles.amcIconBox}>
-                  <Zap size={22} color="#153B73" strokeWidth={2.2} />
-                </View>
-
-                {/* Bookmark */}
-                <Pressable
-                  hitSlop={8}
-                  accessibilityLabel={savedBids['amc-1'] ? 'Unsave AMC' : 'Save AMC'}
-                  accessibilityRole="button"
-                  onPress={() => toggleSaveBid('amc-1')}
-                  style={styles.bookmarkBtn}
-                >
-                  <Bookmark
-                    size={14}
-                    color="#F7B53A"
-                    fill={savedBids['amc-1'] ? '#F7B53A' : 'transparent'}
-                    strokeWidth={2}
-                  />
-                </Pressable>
-              </View>
-
-              <View style={styles.amcTitleCol}>
-                <Text style={styles.amcTitle}>Solar Array - 10 kW</Text>
-                <View style={styles.subtitleRow}>
-                  <Text style={styles.amcSubtitle}>5 kW</Text>
-                  <View style={styles.ellipseDot} />
-                  <Text style={styles.amcSubtitle}>Residential</Text>
-                  <View style={styles.ellipseDot} />
-                  <Text style={styles.amcSubtitle}>Chandigarh</Text>
-                </View>
-              </View>
-
-              {/* Bids & Duration */}
-              <View style={styles.bidMiddleRow}>
-                <View style={styles.avatarStack}>
-                  <Image
-                    source={{ uri: BID_PROFILES[0] }}
-                    style={[styles.bidProfileAvatar, { zIndex: 3 }]}
-                  />
-                  <Image
-                    source={{ uri: BID_PROFILES[1] }}
-                    style={[styles.bidProfileAvatar, { zIndex: 2, marginLeft: -8 }]}
-                  />
-                  <View style={styles.bidsBadge}>
-                    <Text style={styles.bidsBadgeText}>+4 bids</Text>
-                  </View>
-                </View>
-
-                {/* 12 Months Badge */}
-                <View style={styles.durationBadge}>
-                  <CalendarClock size={14} color={GREEN} strokeWidth={2} />
-                  <Text style={styles.durationText}>12 Months</Text>
-                </View>
-              </View>
-
-              {/* Divider Line above View Details */}
-              <View style={styles.cardDivider} />
-
-              {/* Buttons */}
-              <View style={styles.bidActionsRow}>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel="View Details"
-                  onPress={() => onViewDetails?.({ id: 'amc-1', title: 'Solar Array - 10 kW' })}
-                  style={({ pressed }) => [
-                    styles.viewDetailsBtn,
-                    pressed && styles.pressed,
-                  ]}
-                >
-                  <Text style={styles.viewDetailsBtnText}>View Details</Text>
-                </Pressable>
-
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel="Submit Bid"
-                  onPress={() => onSubmitBid?.({ id: 'amc-1', title: 'Solar Array - 10 kW' })}
-                  style={({ pressed }) => [
-                    styles.submitBidBtn,
-                    pressed && styles.pressed,
-                  ]}
-                >
-                  <Text style={styles.submitBidBtnText}>Submit Bid</Text>
-                </Pressable>
-              </View>
+          {amcOpps.length === 0 ? (
+            <View style={styles.mainBidCard}>
+              <Text style={styles.bidProjectSubtitle}>
+                {opportunitiesLocked
+                  ? 'Complete KYC approval to view eligible AMC opportunities.'
+                  : oppsLoading
+                    ? 'Loading AMC opportunities...'
+                    : 'No new AMC opportunities available right now.'}
+              </Text>
             </View>
+          ) : (
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.horizontalCardsScroll}
+            >
+              {amcOpps.map((opp) => {
+                const hasBid = Boolean(opp.existingBidId || opp.myBid);
+                return (
+                  <View key={opp.id} style={styles.newAmcCard}>
+                    <View style={styles.amcCardTopRow}>
+                      <View style={styles.amcIconBox}>
+                        <Zap size={22} color="#153B73" strokeWidth={2.2} />
+                      </View>
 
-            {/* AMC Card 2 */}
-            <View style={styles.newAmcCard}>
-              <View style={styles.amcCardTopRow}>
-                <View style={styles.amcIconBox}>
-                  <Zap size={22} color="#153B73" strokeWidth={2.2} />
-                </View>
+                      <Pressable
+                        hitSlop={8}
+                        accessibilityLabel={opp.saved ? 'Unsave AMC' : 'Save AMC'}
+                        accessibilityRole="button"
+                        onPress={() => toggleSaveBid(opp.id, opp)}
+                        style={styles.bookmarkBtn}
+                      >
+                        <Bookmark
+                          size={14}
+                          color="#F7B53A"
+                          fill={opp.saved ? '#F7B53A' : 'transparent'}
+                          strokeWidth={2}
+                        />
+                      </Pressable>
+                    </View>
 
-                <Pressable
-                  hitSlop={8}
-                  accessibilityLabel={savedBids['amc-2'] ? 'Unsave AMC' : 'Save AMC'}
-                  accessibilityRole="button"
-                  onPress={() => toggleSaveBid('amc-2')}
-                  style={styles.bookmarkBtn}
-                >
-                  <Bookmark
-                    size={14}
-                    color="#F7B53A"
-                    fill={savedBids['amc-2'] ? '#F7B53A' : 'transparent'}
-                    strokeWidth={2}
-                  />
-                </Pressable>
-              </View>
+                    <View style={styles.amcTitleCol}>
+                      <Text style={styles.amcTitle} numberOfLines={1}>{opp.title}</Text>
+                      <View style={styles.subtitleRow}>
+                        {opp.subtitle.split('•').map((part, idx, arr) => (
+                          <React.Fragment key={`${opp.id}-amc-sub-${idx}`}>
+                            <Text style={styles.amcSubtitle} numberOfLines={1}>
+                              {part.trim()}
+                            </Text>
+                            {idx < arr.length - 1 && <View style={styles.ellipseDot} />}
+                          </React.Fragment>
+                        ))}
+                      </View>
+                    </View>
 
-              <View style={styles.amcTitleCol}>
-                <Text style={styles.amcTitle}>Solar Array - 20 kW</Text>
-                <View style={styles.subtitleRow}>
-                  <Text style={styles.amcSubtitle}>10 kW</Text>
-                  <View style={styles.ellipseDot} />
-                  <Text style={styles.amcSubtitle}>Residential</Text>
-                  <View style={styles.ellipseDot} />
-                  <Text style={styles.amcSubtitle}>Delhi</Text>
-                </View>
-              </View>
+                    <View style={styles.bidMiddleRow}>
+                      <View style={styles.avatarStack}>
+                        <View style={[styles.bidsBadge, { marginLeft: 0 }]}>
+                          <Text style={styles.bidsBadgeText}>+{opp.bidsCount} bids</Text>
+                        </View>
+                      </View>
 
-              <View style={styles.bidMiddleRow}>
-                <View style={styles.avatarStack}>
-                  <Image
-                    source={{ uri: BID_PROFILES[0] }}
-                    style={[styles.bidProfileAvatar, { zIndex: 3 }]}
-                  />
-                  <Image
-                    source={{ uri: BID_PROFILES[1] }}
-                    style={[styles.bidProfileAvatar, { zIndex: 2, marginLeft: -8 }]}
-                  />
-                  <View style={styles.bidsBadge}>
-                    <Text style={styles.bidsBadgeText}>+6 bids</Text>
+                      <View style={styles.durationBadge}>
+                        <CalendarClock size={14} color={GREEN} strokeWidth={2} />
+                        <Text style={styles.durationText}>
+                          {opp.contractDurationMonths || 12} Months
+                        </Text>
+                      </View>
+                    </View>
+
+                    <View style={styles.cardDivider} />
+
+                    <View style={styles.bidActionsRow}>
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel="View Details"
+                        disabled={opportunitiesLocked}
+                        onPress={() => guardedAction(() => onViewDetails?.(opp))}
+                        style={({ pressed }) => [
+                          styles.viewDetailsBtn,
+                          opportunitiesLocked && { opacity: 0.45 },
+                          pressed && !opportunitiesLocked && styles.pressed,
+                        ]}
+                      >
+                        <Text style={styles.viewDetailsBtnText}>View Details</Text>
+                      </Pressable>
+
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={hasBid ? 'Edit Bid' : 'Submit Bid'}
+                        disabled={opportunitiesLocked}
+                        onPress={() => guardedAction(() => onSubmitBid?.(opp))}
+                        style={({ pressed }) => [
+                          styles.submitBidBtn,
+                          opportunitiesLocked && { opacity: 0.45 },
+                          pressed && !opportunitiesLocked && styles.pressed,
+                        ]}
+                      >
+                        <Text style={styles.submitBidBtnText}>
+                          {hasBid ? 'Edit Bid' : 'Submit Bid'}
+                        </Text>
+                      </Pressable>
+                    </View>
                   </View>
-                </View>
-
-                {/* 24 Months Badge */}
-                <View style={styles.durationBadge}>
-                  <CalendarClock size={14} color={GREEN} strokeWidth={2} />
-                  <Text style={styles.durationText}>24 Months</Text>
-                </View>
-              </View>
-
-              {/* Divider Line above View Details */}
-              <View style={styles.cardDivider} />
-
-              <View style={styles.bidActionsRow}>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel="View Details"
-                  onPress={() => onViewDetails?.({ id: 'amc-2', title: 'Solar Array - 20 kW' })}
-                  style={({ pressed }) => [
-                    styles.viewDetailsBtn,
-                    pressed && styles.pressed,
-                  ]}
-                >
-                  <Text style={styles.viewDetailsBtnText}>View Details</Text>
-                </Pressable>
-
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel="Submit Bid"
-                  onPress={() => onSubmitBid?.({ id: 'amc-2', title: 'Solar Array - 20 kW' })}
-                  style={({ pressed }) => [
-                    styles.submitBidBtn,
-                    pressed && styles.pressed,
-                  ]}
-                >
-                  <Text style={styles.submitBidBtnText}>Submit Bid</Text>
-                </Pressable>
-              </View>
-            </View>
-          </ScrollView>
+                );
+              })}
+            </ScrollView>
+          )}
         </View>
 
         {/* ==================================================================
@@ -1320,10 +1344,10 @@ export default function VendorDashboardScreen({
         >
           {activeBottomTab === 'chats' ? (
             <View style={styles.activePill}>
-              <MessageSquare size={20} color={GREEN} strokeWidth={2.4} />
+              <ChatTabIcon color={GREEN} size={20} strokeWidth={2.4} />
             </View>
           ) : (
-            <MessageSquare size={20} color={TEXT_MUTED} strokeWidth={2} />
+            <ChatTabIcon color={TEXT_MUTED} size={20} strokeWidth={2} />
           )}
         </Pressable>
 
@@ -2454,5 +2478,30 @@ const styles = StyleSheet.create({
     shadowRadius: 12,
     elevation: 8,
     zIndex: 998,
+  },
+  lockedCard: {
+    marginHorizontal: 24,
+    marginTop: 12,
+    padding: 14,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: '#FDE68A',
+    backgroundColor: '#FFFBEB',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  lockedTitle: {
+    fontFamily: 'Manrope',
+    fontWeight: '700',
+    fontSize: 13,
+    color: '#92400E',
+  },
+  lockedSubtitle: {
+    fontFamily: 'Manrope',
+    fontWeight: '500',
+    fontSize: 12,
+    lineHeight: 16,
+    color: '#B45309',
   },
 });

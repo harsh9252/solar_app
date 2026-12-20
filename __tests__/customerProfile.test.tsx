@@ -6,12 +6,14 @@ import { ApiError } from '../src/api/errors';
 import {
   resetTokenCacheForTesting,
   setSecureStorageBackend,
-  TOKEN_KEYS,
   tokenStore,
 } from '../src/api/tokenStore';
+import { AuthProvider } from '../src/controllers/AuthContext';
+import { resolveGuardedScreen } from '../src/controllers/authNavigation';
 import { LanguageProvider } from '../src/i18n/LanguageContext';
 import CreateProfileScreen from '../src/views/screens/Customer/CreateProfileScreen';
-import { resolveGuardedScreen } from '../App';
+import LanguageScreen from '../src/views/screens/Customer/LanguageScreen';
+import PersonalInformationScreen from '../src/views/screens/Customer/PersonalInformationScreen';
 
 const TEST_API_URL = 'https://zbe-api.onrender.com/api/v1';
 
@@ -345,6 +347,240 @@ describe('Phase R4: Customer Profile, Addresses & Account', () => {
     );
     expect(resolveGuardedScreen('profile', 'signedIn', 'vendor')).toBe(
       'vendorDashboard',
+    );
+  });
+
+  it('maps 422 backend details inline under CreateProfileScreen company fields', async () => {
+    mockFetch
+      .mockResolvedValueOnce(
+        createMockResponse(200, {
+          success: true,
+          data: { accountType: 'company' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        createMockResponse(422, {
+          success: false,
+          error: {
+            code: 'VALIDATION_ERROR',
+            message: 'Validation failed',
+            details: [
+              { field: 'gstNumber', message: 'GSTIN already registered' },
+              { field: 'pincode', message: 'Service unavailable in pincode' },
+            ],
+          },
+        }),
+      );
+
+    let renderer: ReactTestRenderer.ReactTestRenderer;
+    await ReactTestRenderer.act(async () => {
+      renderer = ReactTestRenderer.create(
+        <LanguageProvider>
+          <CreateProfileScreen phoneNumber="+919876543210" />
+        </LanguageProvider>,
+      );
+    });
+
+    const companyRadio = renderer!.root.findByProps({
+      accessibilityLabel: 'Company profile',
+    });
+    await ReactTestRenderer.act(async () => {
+      companyRadio.props.onPress();
+    });
+
+    const byLabel = (label: string) =>
+      renderer!.root
+        .findAllByType(TextInput)
+        .find(el => el.props.accessibilityLabel === label)!;
+
+    await ReactTestRenderer.act(async () => {
+      byLabel('GST Number').props.onChangeText('29ABCDE1234F1Z5');
+      byLabel('Company / Business Name').props.onChangeText('Solarex Pvt Ltd');
+      byLabel('Business Email').props.onChangeText('ops@solarex.in');
+      byLabel('Business Address').props.onChangeText(
+        '123 Solar Park, MG Road',
+      );
+      byLabel('City').props.onChangeText('Pune');
+      byLabel('State').props.onChangeText('Maharashtra');
+      byLabel('Pincode').props.onChangeText('411001');
+    });
+
+    const continueBtn = renderer!.root.findByProps({
+      accessibilityLabel: 'Continue',
+    });
+    await ReactTestRenderer.act(async () => {
+      await continueBtn.props.onPress();
+    });
+
+    const texts = renderer!.root
+      .findAllByType(Text)
+      .map(t => String(t.props.children));
+    expect(texts).toContain('GSTIN already registered');
+    expect(texts).toContain('Service unavailable in pincode');
+
+    await ReactTestRenderer.act(async () => {
+      renderer!.unmount();
+    });
+  });
+
+  it('handles PersonalInformationScreen phone change OTP confirm and profile reload', async () => {
+    mockFetch.mockImplementation(async (url: string) => {
+      if (url.endsWith('/public/settings')) {
+        return createMockResponse(200, {
+          success: true,
+          data: { otpLength: 4 },
+        });
+      }
+      if (url.endsWith('/auth/me')) {
+        return createMockResponse(200, {
+          success: true,
+          data: {
+            user: { id: 'u1', phone: '9876543210', name: 'Aarav' },
+            roles: ['customer'],
+            activeRole: 'customer',
+          },
+        });
+      }
+      if (url.endsWith('/customer/profile/phone')) {
+        return createMockResponse(200, {
+          success: true,
+          data: { resendInSeconds: 30 },
+        });
+      }
+      if (url.endsWith('/customer/profile/phone/confirm')) {
+        return createMockResponse(200, {
+          success: true,
+          data: { phone: '9988776655' },
+        });
+      }
+      if (url.endsWith('/customer/profile')) {
+        const profileCalls = mockFetch.mock.calls.filter(c =>
+          String(c[0]).endsWith('/customer/profile'),
+        ).length;
+        return createMockResponse(200, {
+          success: true,
+          data: {
+            fullName: 'Aarav Sharma',
+            email: 'aarav@example.com',
+            phone: profileCalls > 1 ? '9988776655' : '9876543210',
+          },
+        });
+      }
+      return createMockResponse(404, {});
+    });
+
+    const onSave = jest.fn();
+    const onBack = jest.fn();
+    let renderer: ReactTestRenderer.ReactTestRenderer;
+
+    await ReactTestRenderer.act(async () => {
+      renderer = ReactTestRenderer.create(
+        <LanguageProvider>
+          <AuthProvider>
+            <PersonalInformationScreen onSave={onSave} onBack={onBack} />
+          </AuthProvider>
+        </LanguageProvider>,
+      );
+    });
+
+    const inputs = renderer!.root.findAllByType(TextInput);
+    expect(inputs[0].props.value).toBe('Aarav Sharma');
+    expect(inputs[2].props.value).toBe('9876543210');
+
+    await ReactTestRenderer.act(async () => {
+      inputs[2].props.onChangeText('9988776655');
+    });
+
+    const saveBtn = renderer!.root.findByProps({
+      accessibilityLabel: 'Save Changes',
+    });
+    await ReactTestRenderer.act(async () => {
+      await saveBtn.props.onPress();
+    });
+
+    const otpInput = renderer!.root
+      .findAllByType(TextInput)
+      .find(el => el.props.placeholder?.includes('OTP'));
+    expect(otpInput).toBeTruthy();
+
+    await ReactTestRenderer.act(async () => {
+      otpInput!.props.onChangeText('1234');
+    });
+
+    const verifyBtn = renderer!.root.findByProps({
+      accessibilityLabel: 'Verify',
+    });
+    await ReactTestRenderer.act(async () => {
+      await verifyBtn.props.onPress();
+    });
+
+    expect(onSave).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: 'Aarav Sharma',
+        email: 'aarav@example.com',
+        phone: '9988776655',
+      }),
+    );
+    expect(onBack).toHaveBeenCalled();
+
+    await ReactTestRenderer.act(async () => {
+      renderer!.unmount();
+    });
+  });
+
+  it('saves language via PUT /customer/language in LanguageScreen', async () => {
+    mockFetch.mockResolvedValueOnce(
+      createMockResponse(200, { success: true, data: { language: 'Hindi' } }),
+    );
+    const onContinue = jest.fn();
+    const onBack = jest.fn();
+    let renderer: ReactTestRenderer.ReactTestRenderer;
+
+    await ReactTestRenderer.act(async () => {
+      renderer = ReactTestRenderer.create(
+        <LanguageProvider>
+          <LanguageScreen onContinue={onContinue} onBack={onBack} />
+        </LanguageProvider>,
+      );
+    });
+
+    const hindiRow = renderer!.root.findByProps({
+      accessibilityLabel: 'Hindi, हिन्दी',
+    });
+    await ReactTestRenderer.act(async () => {
+      hindiRow.props.onPress();
+    });
+
+    const continueBtn = renderer!.root.findByProps({
+      accessibilityRole: 'button',
+      accessibilityLabel: 'आगे बढ़ें (Hindi)',
+    });
+    await ReactTestRenderer.act(async () => {
+      await continueBtn.props.onPress();
+    });
+
+    expect(mockFetch).toHaveBeenCalledWith(
+      `${TEST_API_URL}/customer/language`,
+      expect.objectContaining({ method: 'PUT' }),
+    );
+    expect(onContinue).toHaveBeenCalledWith('Hindi');
+    expect(onBack).toHaveBeenCalled();
+
+    await ReactTestRenderer.act(async () => {
+      renderer!.unmount();
+    });
+  });
+
+  it('handles 429 rate-limit message on customer endpoints', async () => {
+    mockFetch.mockResolvedValueOnce(
+      createMockResponse(429, {
+        success: false,
+        error: { code: 'RATE_LIMITED', message: 'Slow down' },
+      }),
+    );
+
+    await expect(customerApi.getAddresses()).rejects.toThrow(
+      'Too many attempts, try later',
     );
   });
 });

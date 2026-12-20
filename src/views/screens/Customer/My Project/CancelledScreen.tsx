@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Platform,
   Pressable,
@@ -12,7 +12,6 @@ import {
 import {
   Briefcase,
   Home,
-  MessageSquare,
   Plus,
   Search,
   X,
@@ -20,6 +19,13 @@ import {
   User,
 } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import {
+  getMyRequirements,
+  RequirementSummary,
+} from '../../../../api/requirements';
+import { usePaged } from '../../../../hooks/usePaged';
+import PagedList from '../../../components/common/PagedList';
+import ChatTabIcon from '../../../components/common/ChatTabIcon';
 import ProjectCancelledDetailsScreen from './ProjectCancelledDetailsScreen';
 
 const GREEN = '#007E3E';
@@ -50,43 +56,12 @@ const MANROPE_MEDIUM_WEIGHT = Platform.select<'500' | undefined>({
   default: undefined,
 });
 
-export interface CancelledProjectItem {
-  id: string;
-  title: string;
-  specs: string;
-}
-
-const CANCELLED_PROJECTS: CancelledProjectItem[] = [
-  {
-    id: 'cancelled-1',
-    title: 'Solar Array - 10 kW',
-    specs: '5 kW • Residential • Chandigarh',
-  },
-  {
-    id: 'cancelled-2',
-    title: 'Solar Panel Array - 50 kW',
-    specs: '20 kW • Residential • California',
-  },
-  {
-    id: 'cancelled-3',
-    title: 'Solar Farm - 100 kW',
-    specs: '35 kW • Commercial • Texas',
-  },
-  {
-    id: 'cancelled-4',
-    title: 'Rooftop Solar System - 5 kW',
-    specs: '2 kW • Residential • New York',
-  },
-  {
-    id: 'cancelled-5',
-    title: 'Rooftop Solar System - 5 kW',
-    specs: '2 kW • Residential • New York',
-  },
-];
+export type CancelledProjectItem = RequirementSummary;
 
 export type CancelledScreenProps = {
   onNavigateHome?: () => void;
   onPostRequirement?: () => void;
+  onRepostRequirement?: (req: any) => void;
   onSearch?: () => void;
   onOpenRequests?: () => void;
   onOpenPending?: () => void;
@@ -95,13 +70,14 @@ export type CancelledScreenProps = {
   onOpenCompleted?: () => void;
   onOpenChats?: () => void;
   onOpenProfile?: () => void;
-  onCardPress?: (project: CancelledProjectItem) => void;
+  onCardPress?: (project: RequirementSummary) => void;
 };
 
 export default function CancelledScreen({
   onNavigateHome,
   onPostRequirement,
-  onSearch,
+  onRepostRequirement,
+  onSearch: _onSearch,
   onOpenRequests,
   onOpenPending,
   onOpenAwaitingBids,
@@ -114,24 +90,63 @@ export default function CancelledScreen({
   const insets = useSafeAreaInsets();
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState('');
+  const [debouncedQuery, setDebouncedQuery] = useState('');
+
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedQuery(query.trim()), 300);
+    return () => clearTimeout(timer);
+  }, [query]);
+
+  const {
+    items,
+    loading,
+    refreshing,
+    loadingMore,
+    hasMore,
+    error,
+    refresh,
+    loadMore,
+  } = usePaged<RequirementSummary>(
+    (page, limit, signal) =>
+      getMyRequirements(
+        {
+          status: 'cancelled',
+          page,
+          limit,
+          search: debouncedQuery || undefined,
+        },
+        signal,
+      ),
+    { deps: [debouncedQuery] },
+  );
 
   const normalizedQuery = query.trim().toLowerCase();
   const visibleProjects = normalizedQuery
-    ? CANCELLED_PROJECTS.filter(item =>
-        JSON.stringify(item).toLowerCase().includes(normalizedQuery),
+    ? items.filter(item =>
+        [item.title, item.propertyType, item.city, item.state, item.code]
+          .join(' ')
+          .toLowerCase()
+          .includes(normalizedQuery),
       )
-    : CANCELLED_PROJECTS;
+    : items;
   const filterScrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
-  const [selectedProject, setSelectedProject] = useState<CancelledProjectItem | null>(null);
+  const [selectedProject, setSelectedProject] =
+    useState<RequirementSummary | null>(null);
 
   if (selectedProject) {
     return (
       <ProjectCancelledDetailsScreen
+        requirementId={selectedProject.id}
         onBack={() => setSelectedProject(null)}
         projectTitle={selectedProject.title}
-        onRepostRequirements={() => {
+        projectId={selectedProject.code}
+        onRepostRequirements={(detail) => {
           setSelectedProject(null);
-          onPostRequirement?.();
+          if (onRepostRequirement && detail) {
+            onRepostRequirement(detail);
+          } else {
+            onPostRequirement?.();
+          }
         }}
       />
     );
@@ -187,94 +202,102 @@ export default function CancelledScreen({
 
       </View>
 
-      <ScrollView
+      <PagedList
+        data={visibleProjects}
+        keyExtractor={item => item.id}
+        loading={loading}
+        refreshing={refreshing}
+        loadingMore={loadingMore}
+        hasMore={hasMore}
+        error={error}
+        onRefresh={refresh}
+        onRetry={refresh}
+        onLoadMore={loadMore}
+        emptyText={
+          normalizedQuery
+            ? `No cancelled requirements found for "${query.trim()}"`
+            : 'No cancelled requirements.'
+        }
         style={styles.scroll}
         contentContainerStyle={[
           styles.scrollContent,
           { paddingBottom: insets.bottom + 90 },
         ]}
         showsVerticalScrollIndicator={false}
-      >
-        {/* Horizontal Filter Tabs */}
-        <ScrollView
-          ref={filterScrollRef}
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.filterScroll}
-          style={styles.filterWrap}
-        >
-          {/* Requests(5) */}
-          <Pressable
-            accessibilityRole="button"
-            onPress={onOpenRequests}
-            style={({ pressed }) => [styles.filterPill, pressed && styles.pressed]}
+        ListHeaderComponent={
+          <ScrollView
+            ref={filterScrollRef}
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.filterScroll}
+            style={styles.filterWrap}
           >
-            <Text style={styles.filterText}>Requests(5)</Text>
-          </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              onPress={onOpenRequests}
+              style={({ pressed }) => [styles.filterPill, pressed && styles.pressed]}
+            >
+              <Text style={styles.filterText}>Requests</Text>
+            </Pressable>
 
-          {/* Pending (4) */}
-          <Pressable
-            accessibilityRole="button"
-            onPress={onOpenPending}
-            style={({ pressed }) => [styles.filterPill, pressed && styles.pressed]}
-          >
-            <Text style={styles.filterText}>Pending (4)</Text>
-          </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              onPress={onOpenPending}
+              style={({ pressed }) => [styles.filterPill, pressed && styles.pressed]}
+            >
+              <Text style={styles.filterText}>Pending</Text>
+            </Pressable>
 
-          {/* Awaiting Bids (4) */}
-          <Pressable
-            accessibilityRole="button"
-            onPress={onOpenAwaitingBids}
-            style={({ pressed }) => [styles.filterPill, pressed && styles.pressed]}
-          >
-            <Text style={styles.filterText}>Awaiting Bids (4)</Text>
-          </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              onPress={onOpenAwaitingBids}
+              style={({ pressed }) => [styles.filterPill, pressed && styles.pressed]}
+            >
+              <Text style={styles.filterText}>Awaiting Bids</Text>
+            </Pressable>
 
-          {/* Ongoing(5) */}
-          <Pressable
-            accessibilityRole="button"
-            onPress={onOpenOngoing}
-            style={({ pressed }) => [styles.filterPill, pressed && styles.pressed]}
-          >
-            <Text style={styles.filterText}>Ongoing(5)</Text>
-          </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              onPress={onOpenOngoing}
+              style={({ pressed }) => [styles.filterPill, pressed && styles.pressed]}
+            >
+              <Text style={styles.filterText}>Ongoing</Text>
+            </Pressable>
 
-          {/* Completed(5) */}
-          <Pressable
-            accessibilityRole="button"
-            onPress={onOpenCompleted}
-            style={({ pressed }) => [styles.filterPill, pressed && styles.pressed]}
-          >
-            <Text style={styles.filterText}>Completed(5)</Text>
-          </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              onPress={onOpenCompleted}
+              style={({ pressed }) => [styles.filterPill, pressed && styles.pressed]}
+            >
+              <Text style={styles.filterText}>Completed</Text>
+            </Pressable>
 
-          {/* Cancelled(5) - Active */}
-          <Pressable
-            accessibilityRole="button"
-            accessibilityState={{ selected: true }}
-            onLayout={() => {
-              filterScrollRef.current?.scrollToEnd({ animated: false });
-            }}
-            style={[styles.filterPill, styles.filterPillSelected]}
-          >
-            <Text style={[styles.filterText, styles.filterTextSelected]}>
-              Cancelled(5)
-            </Text>
-          </Pressable>
-        </ScrollView>
-
-        {/* Cancelled Cards List */}
-        <View style={styles.cardsList}>
-          {visibleProjects.length === 0 ? (
-            <Text style={styles.emptyText}>
-              No projects found for “{query.trim()}”
-            </Text>
-          ) : null}
-          {visibleProjects.map((item) => {
-            const specParts = item.specs.split(' • ');
-            return (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityState={{ selected: true }}
+              onLayout={() => {
+                filterScrollRef.current?.scrollToEnd({ animated: false });
+              }}
+              style={[styles.filterPill, styles.filterPillSelected]}
+            >
+              <Text style={[styles.filterText, styles.filterTextSelected]}>
+                Cancelled ({visibleProjects.length})
+              </Text>
+            </Pressable>
+          </ScrollView>
+        }
+        renderItem={({ item }) => {
+          const propertyLabel =
+            item.propertyType.charAt(0).toUpperCase() + item.propertyType.slice(1);
+          const specParts = [
+            item.capacityKw ? `${item.capacityKw} kW` : null,
+            propertyLabel,
+            item.city || null,
+            item.code || null,
+          ].filter(Boolean) as string[];
+          return (
+            <View style={styles.cardWrap}>
               <Pressable
-                key={item.id}
                 accessibilityRole="button"
                 onPress={() => {
                   setSelectedProject(item);
@@ -285,10 +308,8 @@ export default function CancelledScreen({
                   pressed && styles.pressed,
                 ]}
               >
-                {/* Left Navy Accent Strip */}
                 <View style={styles.cardAccent} />
 
-                {/* Card Content: Sun Icon + Title/Specs */}
                 <View style={styles.cardContentRow}>
                   <View style={styles.iconBox}>
                     <Sun size={24} color={NAVY} strokeWidth={2} />
@@ -311,10 +332,10 @@ export default function CancelledScreen({
                   </View>
                 </View>
               </Pressable>
-            );
-          })}
-        </View>
-      </ScrollView>
+            </View>
+          );
+        }}
+      />
 
       {/* Floating Bottom Navigation Bar */}
       <View style={[styles.tabBar, { bottom: 12 + insets.bottom }]}>
@@ -351,7 +372,7 @@ export default function CancelledScreen({
           onPress={onOpenChats}
           style={({ pressed }) => [styles.tabItem, pressed && styles.pressed]}
         >
-          <MessageSquare size={20} color="#8F9188" strokeWidth={1.9} />
+          <ChatTabIcon color="#8F9188" size={20} strokeWidth={1.9} />
         </Pressable>
 
         <Pressable
@@ -505,6 +526,10 @@ const styles = StyleSheet.create({
   },
 
   /* Cards List */
+  cardWrap: {
+    paddingHorizontal: PAGE,
+    marginBottom: 14,
+  },
   cardsList: {
     paddingHorizontal: PAGE,
     gap: 14,

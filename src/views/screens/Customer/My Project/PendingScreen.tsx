@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Platform,
   Pressable,
@@ -12,7 +12,6 @@ import {
 import {
   Briefcase,
   Home,
-  MessageSquare,
   Plus,
   Search,
   X,
@@ -20,6 +19,14 @@ import {
   User,
 } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import {
+  getMyRequirements,
+  RequirementSummary,
+} from '../../../../api/requirements';
+import { usePaged } from '../../../../hooks/usePaged';
+import { getStatusStyle } from '../../../../utils/statusMap';
+import PagedList from '../../../components/common/PagedList';
+import ChatTabIcon from '../../../components/common/ChatTabIcon';
 import OngoingScreen from './ongoingScreen';
 import CompletedScreen from './completedScreen';
 
@@ -50,27 +57,11 @@ const MANROPE_MEDIUM_WEIGHT = Platform.select<'500' | undefined>({
   default: undefined,
 });
 
-interface PendingItem {
-  id: string;
-  title: string;
-  type: string;
-  city: string;
-}
-
-const PENDING_DATA: PendingItem[] = [
-  {
-    id: '1',
-    title: 'Solar Roof',
-    type: 'Residential',
-    city: 'Chandigarh',
-  },
-  {
-    id: '2',
-    title: 'Solar Wind Turbine',
-    type: 'Commercial',
-    city: 'Pune',
-  },
-];
+const PENDING_STATUSES = new Set([
+  'submitted',
+  'needs_changes',
+  'awaiting_estimation',
+]);
 
 type PendingScreenProps = {
   onNavigateHome?: () => void;
@@ -82,7 +73,7 @@ type PendingScreenProps = {
   onOpenCancelled?: () => void;
   onOpenChats?: () => void;
   onOpenProfile?: () => void;
-  onCardPress?: (project: PendingItem) => void;
+  onCardPress?: (project: RequirementSummary) => void;
 };
 
 export default function PendingScreen({
@@ -100,13 +91,43 @@ export default function PendingScreen({
   const insets = useSafeAreaInsets();
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState('');
+  const [debouncedQuery, setDebouncedQuery] = useState('');
 
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedQuery(query.trim()), 300);
+    return () => clearTimeout(timer);
+  }, [query]);
+
+  const {
+    items,
+    loading,
+    refreshing,
+    loadingMore,
+    hasMore,
+    error,
+    refresh,
+    loadMore,
+  } = usePaged<RequirementSummary>(
+    (page, limit, signal) =>
+      getMyRequirements(
+        { page, limit, search: debouncedQuery || undefined },
+        signal,
+      ),
+    { deps: [debouncedQuery] },
+  );
+
+  const pendingItems = items.filter(item =>
+    PENDING_STATUSES.has(item.status.toLowerCase()),
+  );
   const normalizedQuery = query.trim().toLowerCase();
   const visibleProjects = normalizedQuery
-    ? PENDING_DATA.filter(item =>
-        JSON.stringify(item).toLowerCase().includes(normalizedQuery),
+    ? pendingItems.filter(item =>
+        [item.title, item.propertyType, item.city, item.state, item.code]
+          .join(' ')
+          .toLowerCase()
+          .includes(normalizedQuery),
       )
-    : PENDING_DATA;
+    : pendingItems;
   const [viewingOngoing, setViewingOngoing] = useState(false);
   const [viewingCompleted, setViewingCompleted] = useState(false);
 
@@ -194,120 +215,147 @@ export default function PendingScreen({
 
       </View>
 
-      <ScrollView
+      <PagedList
+        data={visibleProjects}
+        keyExtractor={item => item.id}
+        loading={loading}
+        refreshing={refreshing}
+        loadingMore={loadingMore}
+        hasMore={hasMore}
+        error={error}
+        onRefresh={refresh}
+        onRetry={refresh}
+        onLoadMore={loadMore}
+        emptyText={
+          normalizedQuery
+            ? `No pending requirements found for "${query.trim()}"`
+            : 'No pending requirements right now.'
+        }
         style={styles.scroll}
         contentContainerStyle={[
           styles.scrollContent,
           { paddingBottom: insets.bottom + 90 },
         ]}
         showsVerticalScrollIndicator={false}
-      >
-        {/* Horizontal Filter Tabs */}
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.filterScroll}
-          style={styles.filterWrap}
-        >
-          <Pressable
-            accessibilityRole="button"
-            onPress={onOpenRequests}
-            style={({ pressed }) => [styles.filterPill, pressed && styles.pressed]}
+        ListHeaderComponent={
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.filterScroll}
+            style={styles.filterWrap}
           >
-            <Text style={styles.filterText}>Requests(5)</Text>
-          </Pressable>
-
-          <Pressable
-            accessibilityRole="button"
-            accessibilityState={{ selected: true }}
-            style={[styles.filterPill, styles.filterPillSelected]}
-          >
-            <Text style={[styles.filterText, styles.filterTextSelected]}>
-              Pending (4)
-            </Text>
-          </Pressable>
-
-          <Pressable
-            accessibilityRole="button"
-            onPress={onOpenAwaitingBids}
-            style={({ pressed }) => [styles.filterPill, pressed && styles.pressed]}
-          >
-            <Text style={styles.filterText}>Awaiting Bids (4)</Text>
-          </Pressable>
-
-          <Pressable
-            accessibilityRole="button"
-            onPress={() => {
-              if (onOpenOngoing) {
-                onOpenOngoing();
-              } else {
-                setViewingOngoing(true);
-              }
-            }}
-            style={({ pressed }) => [styles.filterPill, pressed && styles.pressed]}
-          >
-            <Text style={styles.filterText}>Ongoing(5)</Text>
-          </Pressable>
-
-          {/* Completed(5) */}
-          <Pressable
-            accessibilityRole="button"
-            onPress={() => {
-              if (onOpenCompleted) {
-                onOpenCompleted();
-              } else {
-                setViewingCompleted(true);
-              }
-            }}
-            style={({ pressed }) => [styles.filterPill, pressed && styles.pressed]}
-          >
-            <Text style={styles.filterText}>Completed(5)</Text>
-          </Pressable>
-
-          {/* Cancelled(5) */}
-          <Pressable
-            accessibilityRole="button"
-            onPress={onOpenCancelled}
-            style={({ pressed }) => [styles.filterPill, pressed && styles.pressed]}
-          >
-            <Text style={styles.filterText}>Cancelled(5)</Text>
-          </Pressable>
-        </ScrollView>
-
-        {/* Project Cards List */}
-        <View style={styles.cardsList}>
-          {visibleProjects.length === 0 ? (
-            <Text style={styles.emptyText}>
-              No projects found for “{query.trim()}”
-            </Text>
-          ) : null}
-          {visibleProjects.map((item) => (
             <Pressable
-              key={item.id}
               accessibilityRole="button"
-              onPress={() => onCardPress?.(item)}
-              style={({ pressed }) => [styles.card, pressed && styles.pressed]}
+              onPress={onOpenRequests}
+              style={({ pressed }) => [styles.filterPill, pressed && styles.pressed]}
             >
-              <View style={styles.cardAccent} />
+              <Text style={styles.filterText}>Requests</Text>
+            </Pressable>
 
-              <View style={styles.cardContent}>
-                <View style={styles.iconBox}>
-                  <Sparkles size={24} color="#F7BA47" strokeWidth={2} />
-                </View>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityState={{ selected: true }}
+              style={[styles.filterPill, styles.filterPillSelected]}
+            >
+              <Text style={[styles.filterText, styles.filterTextSelected]}>
+                Pending ({visibleProjects.length})
+              </Text>
+            </Pressable>
 
-                <View style={styles.projectInfo}>
-                  <Text style={styles.projectTitle}>{item.title}</Text>
-                  <View style={styles.subtitleRow}>
-                    <Text style={styles.projectSubtitle}>{item.type}</Text>
-                    <View style={styles.ellipseDot} />
-                    <Text style={styles.projectSubtitle}>{item.city}</Text>
+            <Pressable
+              accessibilityRole="button"
+              onPress={onOpenAwaitingBids}
+              style={({ pressed }) => [styles.filterPill, pressed && styles.pressed]}
+            >
+              <Text style={styles.filterText}>Awaiting Bids</Text>
+            </Pressable>
+
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => {
+                if (onOpenOngoing) {
+                  onOpenOngoing();
+                } else {
+                  setViewingOngoing(true);
+                }
+              }}
+              style={({ pressed }) => [styles.filterPill, pressed && styles.pressed]}
+            >
+              <Text style={styles.filterText}>Ongoing</Text>
+            </Pressable>
+
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => {
+                if (onOpenCompleted) {
+                  onOpenCompleted();
+                } else {
+                  setViewingCompleted(true);
+                }
+              }}
+              style={({ pressed }) => [styles.filterPill, pressed && styles.pressed]}
+            >
+              <Text style={styles.filterText}>Completed</Text>
+            </Pressable>
+
+            <Pressable
+              accessibilityRole="button"
+              onPress={onOpenCancelled}
+              style={({ pressed }) => [styles.filterPill, pressed && styles.pressed]}
+            >
+              <Text style={styles.filterText}>Cancelled</Text>
+            </Pressable>
+          </ScrollView>
+        }
+        renderItem={({ item }) => {
+          const badge = getStatusStyle(item.status);
+          const propertyLabel =
+            item.propertyType.charAt(0).toUpperCase() + item.propertyType.slice(1);
+          return (
+            <View style={styles.cardWrap}>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => onCardPress?.(item)}
+                style={({ pressed }) => [styles.card, pressed && styles.pressed]}
+              >
+                <View style={styles.cardAccent} />
+
+                <View style={styles.cardContent}>
+                  <View style={styles.iconBox}>
+                    <Sparkles size={24} color="#F7BA47" strokeWidth={2} />
+                  </View>
+
+                  <View style={styles.projectInfo}>
+                    <Text style={styles.projectTitle}>{item.title}</Text>
+                    <View style={styles.subtitleRow}>
+                      <Text style={styles.projectSubtitle}>{propertyLabel}</Text>
+                      {item.city ? (
+                        <>
+                          <View style={styles.ellipseDot} />
+                          <Text style={styles.projectSubtitle}>{item.city}</Text>
+                        </>
+                      ) : null}
+                      <View style={styles.ellipseDot} />
+                      <Text style={styles.projectSubtitle}>{item.code}</Text>
+                    </View>
+                  </View>
+
+                  <View
+                    style={[
+                      styles.statusBadge,
+                      { backgroundColor: badge.backgroundColor },
+                    ]}
+                  >
+                    <Text style={[styles.statusBadgeText, { color: badge.color }]}>
+                      {badge.label}
+                    </Text>
                   </View>
                 </View>
-              </View>
-            </Pressable>
-          ))}
-        </View>
-      </ScrollView>
+              </Pressable>
+            </View>
+          );
+        }}
+      />
 
       {/* Floating Bottom Navigation Bar */}
       <View style={[styles.tabBar, { bottom: 12 + insets.bottom }]}>
@@ -345,7 +393,7 @@ export default function PendingScreen({
           onPress={onOpenChats}
           style={({ pressed }) => [styles.tabItem, pressed && styles.pressed]}
         >
-          <MessageSquare size={20} color="#8F9188" strokeWidth={1.9} />
+          <ChatTabIcon color="#8F9188" size={20} strokeWidth={1.9} />
         </Pressable>
 
         <Pressable
@@ -499,6 +547,22 @@ const styles = StyleSheet.create({
   },
 
   /* Cards List */
+  cardWrap: {
+    paddingHorizontal: PAGE,
+    marginBottom: 14,
+  },
+  statusBadge: {
+    borderRadius: 100,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  statusBadgeText: {
+    fontFamily: 'Manrope',
+    fontWeight: '600',
+    fontSize: 11,
+  },
   cardsList: {
     paddingHorizontal: PAGE,
     gap: 14,

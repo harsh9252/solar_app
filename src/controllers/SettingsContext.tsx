@@ -12,6 +12,7 @@ import React, {
   useMemo,
   useState,
 } from 'react';
+import { AppState } from 'react-native';
 import { getSettings, PublicSettings } from '../api/public';
 import { isApiError } from '../api/errors';
 import { getStorageJson, setStorageJson } from '../utils/storage';
@@ -163,6 +164,20 @@ export function SettingsProvider({
     })();
     return () => {
       active = false;
+    };
+  }, [refreshSettings]);
+
+  useEffect(() => {
+    if (typeof AppState?.addEventListener !== 'function') {
+      return;
+    }
+    const sub = AppState.addEventListener('change', nextState => {
+      if (nextState === 'active') {
+        refreshSettings(false).catch(() => {});
+      }
+    });
+    return () => {
+      sub?.remove?.();
     };
   }, [refreshSettings]);
 

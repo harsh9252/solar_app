@@ -1,5 +1,5 @@
 import React from 'react';
-import { TextInput } from 'react-native';
+import { Keyboard, TextInput } from 'react-native';
 import ReactTestRenderer from 'react-test-renderer';
 import * as authApi from '../src/api/auth';
 import { authEvents } from '../src/api/client';
@@ -18,7 +18,10 @@ import {
 import { LanguageProvider } from '../src/i18n/LanguageContext';
 import LoginScreen from '../src/views/screens/Common/LoginScreen';
 import VerificationScreen from '../src/views/screens/Common/VerificationScreen';
-import { resolveGuardedScreen, routeForAuthSession } from '../App';
+import {
+  resolveGuardedScreen,
+  routeForAuthSession,
+} from '../src/controllers/authNavigation';
 
 const TEST_API_URL = 'https://zbe-api.onrender.com/api/v1';
 
@@ -68,6 +71,7 @@ describe('Phase R2: Authentication & Session Flow', () => {
     });
     mockFetch = jest.fn();
     (globalThis as unknown as { fetch: jest.Mock }).fetch = mockFetch;
+    jest.spyOn(Keyboard, 'dismiss').mockImplementation(() => {});
   });
 
   afterEach(() => {

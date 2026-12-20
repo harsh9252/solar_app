@@ -4,22 +4,25 @@ import {
   View,
   Text,
   StyleSheet,
-  ScrollView,
   Pressable,
   TextInput,
   StatusBar,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
+  AlertTriangle,
   Search,
   X,
   SunMedium,
   Home,
   Briefcase,
   FileText,
-  MessageSquare,
   User,
 } from 'lucide-react-native';
+import { getVendorProjects, ProjectSummary } from '../../../../api/projects';
+import { usePaged } from '../../../../hooks/usePaged';
+import PagedList from '../../../components/common/PagedList';
+import ChatTabIcon from '../../../components/common/ChatTabIcon';
 
 const GREEN = '#007E3E';
 const GREEN_LIGHT = '#E8F5E9';
@@ -49,74 +52,34 @@ const BRICOLAGE_MEDIUM_WEIGHT = Platform.select<'500' | undefined>({
 
 export type ProjectItem = {
   id: string;
+  code: string;
   title: string;
   subtitle: string;
   category: 'new_jobs' | 'amc';
   status: 'ongoing' | 'completed';
   progress: number; // 0 - 100
   progressLabel: string;
+  isDelayed?: boolean;
+  estimatedCompletion?: string | null;
 };
 
-const SAMPLE_PROJECTS: ProjectItem[] = [
-  // New Jobs Ongoing
-  {
-    id: 'proj-1',
-    title: 'Solar Array - 10 kW',
-    subtitle: '5 kW • Residential • Chandigarh',
-    category: 'new_jobs',
-    status: 'ongoing',
-    progress: 60,
-    progressLabel: '60% Completed',
-  },
-  // New Jobs Completed (2)
-  {
-    id: 'proj-5',
-    title: 'Solar Array - 10 kW',
-    subtitle: '5 kW • Residential • Chandigarh',
-    category: 'new_jobs',
-    status: 'completed',
-    progress: 100,
-    progressLabel: '100% Completed',
-  },
-  {
-    id: 'proj-6',
-    title: 'Solar Array - 10 kW',
-    subtitle: '5 kW • Residential • Chandigarh',
-    category: 'new_jobs',
-    status: 'completed',
-    progress: 100,
-    progressLabel: '100% Completed',
-  },
-  // AMC Ongoing (Shown in AMC view: Solar Array - 10 kW • 60% Completed)
-  {
-    id: 'proj-amc-1',
-    title: 'Solar Array - 10 kW',
-    subtitle: '5 kW • Residential • Chandigarh',
-    category: 'amc',
-    status: 'ongoing',
-    progress: 60,
-    progressLabel: '60% Completed',
-  },
-  // AMC Completed (2)
-  {
-    id: 'proj-amc-2',
-    title: 'Solar Array - 10 kW',
-    subtitle: '5 kW • Residential • Chandigarh',
-    category: 'amc',
-    status: 'completed',
-    progress: 100,
-    progressLabel: '100% Completed',
-  },
-  {
-    id: 'proj-amc-3',
-    title: 'Solar Array - 10 kW',
-    subtitle: '5 kW • Residential • Chandigarh',
-    category: 'amc',
-    status: 'completed',
-    progress: 100,
-    progressLabel: '100% Completed',
-  },
-];
+function toVendorProjectItem(p: ProjectSummary): ProjectItem {
+  const normalizedStatus: 'ongoing' | 'completed' =
+    p.status === 'completed' ? 'completed' : 'ongoing';
+  const progress = normalizedStatus === 'completed' ? 100 : p.progressPercent;
+  return {
+    id: p.id || p.code,
+    code: p.code,
+    title: p.title,
+    subtitle: p.subtitle,
+    category: p.category,
+    status: normalizedStatus,
+    progress,
+    progressLabel: `${progress}% Completed`,
+    isDelayed: p.isDelayed,
+    estimatedCompletion: p.estimatedCompletion,
+  };
+}
 
 export type VendorMyProjectsScreenProps = {
   initialCategory?: 'new_jobs' | 'amc';
@@ -144,10 +107,20 @@ export default function VendorMyProjectsScreen({
   onSelectProject,
 }: VendorMyProjectsScreenProps) {
   const insets = useSafeAreaInsets();
-  const [activeCategory, setActiveCategory] = useState<'new_jobs' | 'amc'>(initialCategory);
-  const [activeStatus, setActiveStatus] = useState<'ongoing' | 'completed'>(initialStatus);
+  const [activeCategory, setActiveCategory] = useState<'new_jobs' | 'amc'>(
+    initialCategory,
+  );
+  const [activeStatus, setActiveStatus] = useState<'ongoing' | 'completed'>(
+    initialStatus,
+  );
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const [debouncedQuery, setDebouncedQuery] = useState('');
+
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedQuery(searchQuery.trim()), 300);
+    return () => clearTimeout(timer);
+  }, [searchQuery]);
 
   useEffect(() => {
     if (initialCategory) {
@@ -161,34 +134,63 @@ export default function VendorMyProjectsScreen({
     }
   }, [initialStatus]);
 
-  // Counts for current category
-  const ongoingCount = 4;
-  const completedCount = 2;
+  const {
+    items,
+    meta,
+    loading,
+    refreshing,
+    loadingMore,
+    hasMore,
+    error,
+    refresh,
+    loadMore,
+  } = usePaged<ProjectSummary>(
+    (page, limit, signal) =>
+      getVendorProjects(
+        {
+          status: activeStatus,
+          page,
+          limit,
+          search: debouncedQuery || undefined,
+        },
+        signal,
+      ),
+    {
+      enabled: activeCategory === 'new_jobs',
+      deps: [activeCategory, activeStatus, debouncedQuery],
+    },
+  );
 
-  // Filtered projects
-  const filteredProjects = SAMPLE_PROJECTS.filter((p) => {
-    if (p.category !== activeCategory) return false;
-    if (p.status !== activeStatus) return false;
+  const mappedProjects =
+    activeCategory === 'new_jobs' ? items.map(toVendorProjectItem) : [];
+
+  const filteredProjects = mappedProjects.filter(p => {
     if (searchQuery.trim().length > 0) {
       const q = searchQuery.toLowerCase();
-      return p.title.toLowerCase().includes(q) || p.subtitle.toLowerCase().includes(q);
+      return (
+        p.title.toLowerCase().includes(q) ||
+        p.subtitle.toLowerCase().includes(q) ||
+        p.code.toLowerCase().includes(q)
+      );
     }
     return true;
   });
+
+  const ongoingLabel =
+    activeStatus === 'ongoing' && typeof meta.total === 'number'
+      ? `Ongoing (${meta.total})`
+      : 'Ongoing';
+  const completedLabel =
+    activeStatus === 'completed' && typeof meta.total === 'number'
+      ? `Completed (${meta.total})`
+      : 'Completed';
 
   return (
     <View style={styles.root}>
       <StatusBar barStyle="light-content" />
 
-      {/* ==================================================================
-          1. DARK HEADER (width: 390, height: 170, bg: #111111)
-         ================================================================== */}
-      <View
-        style={[
-          styles.headerFrame,
-          { paddingTop: insets.top + 8 },
-        ]}
-      >
+      {/* 1. DARK HEADER */}
+      <View style={[styles.headerFrame, { paddingTop: insets.top + 8 }]}>
         <View style={styles.headerTopRow}>
           <Text style={styles.headerTitle}>My Projects</Text>
 
@@ -231,7 +233,7 @@ export default function VendorMyProjectsScreen({
           )}
         </View>
 
-        {/* Segmented Switcher: New Jobs (167x31) & AMC (167x31) */}
+        {/* Segmented Switcher: New Jobs & AMC */}
         <View style={styles.segmentedTabsContainer}>
           <Pressable
             accessibilityRole="tab"
@@ -246,7 +248,9 @@ export default function VendorMyProjectsScreen({
             style={[
               styles.segmentTab,
               styles.newJobSegment,
-              activeCategory === 'new_jobs' ? styles.segmentTabActive : styles.segmentTabInactive,
+              activeCategory === 'new_jobs'
+                ? styles.segmentTabActive
+                : styles.segmentTabInactive,
             ]}
           >
             <Text
@@ -274,7 +278,9 @@ export default function VendorMyProjectsScreen({
             style={[
               styles.segmentTab,
               styles.amcSegment,
-              activeCategory === 'amc' ? styles.segmentTabActive : styles.segmentTabInactive,
+              activeCategory === 'amc'
+                ? styles.segmentTabActive
+                : styles.segmentTabInactive,
             ]}
           >
             <Text
@@ -291,9 +297,7 @@ export default function VendorMyProjectsScreen({
         </View>
       </View>
 
-      {/* ==================================================================
-          2. FILTER PILLS ROW (Ongoing (4), Completed (2))
-         ================================================================== */}
+      {/* 2. FILTER PILLS ROW */}
       <View style={styles.filterPillsRow}>
         <Pressable
           accessibilityRole="button"
@@ -313,7 +317,7 @@ export default function VendorMyProjectsScreen({
               activeStatus === 'ongoing' && styles.filterPillTextActive,
             ]}
           >
-            Ongoing ({ongoingCount})
+            {ongoingLabel}
           </Text>
         </Pressable>
 
@@ -335,96 +339,108 @@ export default function VendorMyProjectsScreen({
               activeStatus === 'completed' && styles.filterPillTextActive,
             ]}
           >
-            Completed ({completedCount})
+            {completedLabel}
           </Text>
         </Pressable>
       </View>
 
-      {/* ==================================================================
-          3. SCROLLABLE PROJECTS LIST
-         ================================================================== */}
-      <ScrollView
+      {/* 3. PAGED PROJECTS LIST */}
+      <PagedList
+        data={filteredProjects}
+        keyExtractor={item => item.code || item.id}
+        loading={activeCategory === 'new_jobs' ? loading : false}
+        refreshing={activeCategory === 'new_jobs' ? refreshing : false}
+        loadingMore={activeCategory === 'new_jobs' ? loadingMore : false}
+        hasMore={activeCategory === 'new_jobs' ? hasMore : false}
+        error={activeCategory === 'new_jobs' ? error : null}
+        onRefresh={activeCategory === 'new_jobs' ? refresh : undefined}
+        onRetry={activeCategory === 'new_jobs' ? refresh : undefined}
+        onLoadMore={activeCategory === 'new_jobs' ? loadMore : undefined}
+        emptyText={
+          activeCategory === 'amc'
+            ? 'No AMC contracts yet.'
+            : `No ${activeStatus} projects found`
+        }
         style={styles.scrollView}
         contentContainerStyle={[
           styles.scrollContent,
           { paddingBottom: Math.max(insets.bottom + 100, 120) },
         ]}
         showsVerticalScrollIndicator={false}
-      >
-        {filteredProjects.length === 0 ? (
-          <View style={styles.emptyContainer}>
-            <Text style={styles.emptyText}>No {activeStatus} projects found</Text>
-          </View>
-        ) : (
-          filteredProjects.map((item) => (
-            <Pressable
-              key={item.id}
-              accessibilityRole="button"
-              accessibilityLabel={item.title}
-              onPress={() =>
-                onSelectProject?.({
-                  ...item,
-                  category: activeCategory,
-                  status: activeStatus,
-                })
-              }
-              style={({ pressed }) => [
-                styles.projectCard,
-                pressed && styles.cardPressed,
-              ]}
-            >
-              {/* Card Top: Sun Icon + Title & Subtitle */}
-              <View style={styles.cardHeaderRow}>
-                <View style={styles.sunIconBox}>
-                  <SunMedium size={24} color={GREEN} strokeWidth={2} />
-                </View>
-                <View style={styles.cardHeaderCol}>
+        renderItem={({ item }) => (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={item.title}
+            onPress={() =>
+              onSelectProject?.({
+                ...item,
+                category: activeCategory,
+                status: activeStatus,
+              })
+            }
+            style={({ pressed }) => [
+              styles.projectCard,
+              pressed && styles.cardPressed,
+            ]}
+          >
+            <View style={styles.cardHeaderRow}>
+              <View style={styles.sunIconBox}>
+                <SunMedium size={24} color={GREEN} strokeWidth={2} />
+              </View>
+              <View style={styles.cardHeaderCol}>
+                <View style={styles.cardTitleRow}>
                   <Text style={styles.cardTitle} numberOfLines={1}>
                     {item.title}
                   </Text>
-                  <Text style={styles.cardSubtitle} numberOfLines={1}>
-                    {item.subtitle}
-                  </Text>
+                  {item.isDelayed ? (
+                    <View style={styles.delayedBadge}>
+                      <AlertTriangle
+                        size={11}
+                        color="#B45309"
+                        strokeWidth={2.4}
+                      />
+                      <Text style={styles.delayedBadgeText}>Delayed</Text>
+                    </View>
+                  ) : null}
                 </View>
+                {item.code ? (
+                  <Text style={styles.projectCodeText} numberOfLines={1}>
+                    {item.code}
+                  </Text>
+                ) : null}
+                <Text style={styles.cardSubtitle} numberOfLines={1}>
+                  {item.subtitle}
+                </Text>
+              </View>
+            </View>
+
+            <View style={styles.cardDivider} />
+
+            <View style={styles.progressSection}>
+              <View style={styles.progressLabelsRow}>
+                <Text style={styles.progressLabelLeft}>Overall Progress</Text>
+                <Text style={styles.progressLabelRight}>
+                  {item.progressLabel}
+                </Text>
               </View>
 
-              {/* Divider */}
-              <View style={styles.cardDivider} />
-
-              {/* Progress Section */}
-              <View style={styles.progressSection}>
-                <View style={styles.progressLabelsRow}>
-                  <Text style={styles.progressLabelLeft}>Overall Progress</Text>
-                  <Text style={styles.progressLabelRight}>
-                    {item.progressLabel}
-                  </Text>
-                </View>
-
-                {/* Progress Track & Fill */}
-                <View style={styles.progressTrack}>
-                  <View
-                    style={[
-                      styles.progressFill,
-                      { width: `${Math.min(Math.max(item.progress, 0), 100)}%` },
-                    ]}
-                  />
-                </View>
+              <View style={styles.progressTrack}>
+                <View
+                  style={[
+                    styles.progressFill,
+                    { width: `${Math.min(Math.max(item.progress, 0), 100)}%` },
+                  ]}
+                />
               </View>
-            </Pressable>
-          ))
+            </View>
+          </Pressable>
         )}
-      </ScrollView>
+      />
 
-      {/* ==================================================================
-          4. FLOATING BOTTOM NAVIGATION BAR (Center Icon Active)
-         ================================================================== */}
+      {/* 4. FLOATING BOTTOM NAVIGATION BAR */}
       <View
-        style={[
-          styles.bottomNav,
-          { bottom: Math.max(insets.bottom + 16, 28) },
-        ]}
+        style={[styles.bottomNav, { bottom: Math.max(insets.bottom + 16, 28) }]}
       >
-        {/* Tab 1: Home */}
         <Pressable
           accessibilityRole="tab"
           accessibilityLabel="Home"
@@ -434,7 +450,6 @@ export default function VendorMyProjectsScreen({
           <Home size={20} color={TEXT_MUTED} strokeWidth={2} />
         </Pressable>
 
-        {/* Tab 2: Jobs */}
         <Pressable
           accessibilityRole="tab"
           accessibilityLabel="Jobs"
@@ -444,7 +459,6 @@ export default function VendorMyProjectsScreen({
           <Briefcase size={20} color={TEXT_MUTED} strokeWidth={2} />
         </Pressable>
 
-        {/* Tab 3: My Projects (Active) */}
         <Pressable
           accessibilityRole="tab"
           accessibilityLabel="My Projects"
@@ -456,17 +470,15 @@ export default function VendorMyProjectsScreen({
           </View>
         </Pressable>
 
-        {/* Tab 4: Chats */}
         <Pressable
           accessibilityRole="tab"
           accessibilityLabel="Chats"
           onPress={onNavigateChats}
           style={styles.navItem}
         >
-          <MessageSquare size={20} color={TEXT_MUTED} strokeWidth={2} />
+          <ChatTabIcon color={TEXT_MUTED} size={20} strokeWidth={2} />
         </Pressable>
 
-        {/* Tab 5: Profile */}
         <Pressable
           accessibilityRole="tab"
           accessibilityLabel="Profile"
@@ -486,7 +498,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#FAFAFA',
   },
 
-  /* Dark Header (matching My Opportunities) */
+  /* Dark Header */
   headerFrame: {
     width: '100%',
     height: 170,
@@ -636,16 +648,6 @@ const styles = StyleSheet.create({
     paddingTop: 12,
     gap: 12,
   },
-  emptyContainer: {
-    paddingVertical: 48,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  emptyText: {
-    fontFamily: 'Manrope',
-    fontSize: 14,
-    color: TEXT_MUTED,
-  },
 
   /* Project Card */
   projectCard: {
@@ -657,6 +659,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#F0F0F0',
     padding: 16,
+    marginBottom: 12,
     shadowColor: '#000000',
     shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 0.04,
@@ -684,14 +687,43 @@ const styles = StyleSheet.create({
     flex: 1,
     gap: 2,
   },
+  cardTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
   cardTitle: {
+    flex: 1,
     fontFamily: BRICOLAGE_BOLD_FONT,
     fontWeight: BRICOLAGE_BOLD_WEIGHT,
     fontSize: 16,
-    lineHeight: 16,
+    lineHeight: 18,
     letterSpacing: 0,
     color: '#000000',
     includeFontPadding: false,
+  },
+  projectCodeText: {
+    fontFamily: 'Manrope',
+    fontWeight: '700',
+    fontSize: 11.5,
+    color: GREEN,
+    letterSpacing: 0.3,
+  },
+  delayedBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#FEF3C7',
+    borderRadius: 6,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+  },
+  delayedBadgeText: {
+    fontFamily: 'Manrope',
+    fontSize: 10,
+    fontWeight: '700',
+    color: '#B45309',
   },
   cardSubtitle: {
     fontFamily: 'Manrope',

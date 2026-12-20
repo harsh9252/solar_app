@@ -3,6 +3,7 @@ import {
   ActivityIndicator,
   Platform,
   Pressable,
+  RefreshControl,
   ScrollView,
   StatusBar,
   StyleSheet,
@@ -53,10 +54,15 @@ export default function TermsAndConditionsScreen({
   );
   const [blocks, setBlocks] = useState<TextBlock[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
+  const [refreshing, setRefreshing] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
 
-  const fetchContent = useCallback(async () => {
-    setLoading(true);
+  const fetchContent = useCallback(async (isRefresh = false) => {
+    if (isRefresh) {
+      setRefreshing(true);
+    } else {
+      setLoading(true);
+    }
     setError(null);
     try {
       if (source === 'learn-more') {
@@ -129,6 +135,7 @@ export default function TermsAndConditionsScreen({
       );
     } finally {
       setLoading(false);
+      setRefreshing(false);
     }
   }, [slug, source, title]);
 
@@ -186,7 +193,7 @@ export default function TermsAndConditionsScreen({
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Retry"
-            onPress={fetchContent}
+            onPress={() => fetchContent(false)}
             style={styles.retryBtn}
           >
             <Text style={styles.retryText}>Retry</Text>
@@ -199,6 +206,14 @@ export default function TermsAndConditionsScreen({
             styles.scrollContent,
             { paddingBottom: insets.bottom + 32 },
           ]}
+          refreshControl={
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={() => fetchContent(true)}
+              tintColor={GREEN}
+              colors={[GREEN]}
+            />
+          }
           showsVerticalScrollIndicator={false}
         >
           {blocks.length === 0 ? (

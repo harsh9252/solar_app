@@ -123,6 +123,10 @@ export async function pickDocument(
 export interface PickImageOptions {
   allowMultiple?: boolean;
   quality?: number;
+  maxWidth?: number;
+  maxHeight?: number;
+  allowsEditing?: boolean;
+  aspect?: [number, number];
 }
 
 async function launchImagePicker(
@@ -130,6 +134,8 @@ async function launchImagePicker(
   options: PickImageOptions = {},
 ): Promise<PickedFile[]> {
   const quality = options.quality ?? 0.7;
+  const maxWidth = options.maxWidth ?? 1600;
+  const maxHeight = options.maxHeight ?? 1600;
 
   // Try expo-image-picker if available
   try {
@@ -143,7 +149,8 @@ async function launchImagePicker(
       if (typeof fn === 'function') {
         const res = await fn({
           mediaTypes: ExpoImagePicker.MediaTypeOptions?.Images ?? 'images',
-          allowsEditing: false,
+          allowsEditing: Boolean(options.allowsEditing),
+          ...(options.aspect ? { aspect: options.aspect } : {}),
           allowsMultipleSelection:
             source === 'library' ? Boolean(options.allowMultiple) : false,
           quality,
@@ -185,6 +192,8 @@ async function launchImagePicker(
         const res = await fn({
           mediaType: 'photo',
           quality,
+          maxWidth,
+          maxHeight,
           selectionLimit:
             source === 'library' && options.allowMultiple ? 0 : 1,
         });
@@ -238,25 +247,46 @@ export type FormFileMap = Record<
   PickedFile | PickedFile[] | null | undefined
 >;
 
+export type ArrayFieldEncoding = 'repeat' | 'bracket' | 'json';
+
+/**
+ * Single shared helper for encoding array fields into FormData.
+ * Repeats the key by default (`key` or `key[]` if already bracketed).
+ */
+export function appendFormArray(
+  formData: FormData,
+  key: string,
+  values: Array<string | number | boolean>,
+  encoding: ArrayFieldEncoding = 'repeat',
+): void {
+  const filtered = values.filter(v => v !== undefined && v !== null);
+  if (encoding === 'json') {
+    formData.append(key, JSON.stringify(filtered));
+    return;
+  }
+  const fieldKey =
+    encoding === 'bracket' && !key.endsWith('[]') ? `${key}[]` : key;
+  for (const item of filtered) {
+    formData.append(fieldKey, String(item));
+  }
+}
+
 /**
  * Builds multipart FormData.
  * - Appends file parts as { uri, name, type }
- * - Repeats the same field name for array values
+ * - Encodes array values via appendFormArray
  */
 export function buildFormData(
   fields: Record<string, FormFieldValue> = {},
   files: FormFileMap = {},
+  arrayEncoding: ArrayFieldEncoding = 'repeat',
 ): FormData {
   const formData = new FormData();
 
   for (const [key, value] of Object.entries(fields)) {
     if (value === undefined || value === null) continue;
     if (Array.isArray(value)) {
-      for (const item of value) {
-        if (item !== undefined && item !== null) {
-          formData.append(key, String(item));
-        }
-      }
+      appendFormArray(formData, key, value, arrayEncoding);
     } else {
       formData.append(key, String(value));
     }

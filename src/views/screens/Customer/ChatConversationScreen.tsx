@@ -1,9 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  ActivityIndicator,
+  Alert,
   Keyboard,
   KeyboardAvoidingView,
   Platform,
   Pressable,
+  RefreshControl,
   ScrollView,
   StatusBar,
   StyleSheet,
@@ -18,16 +21,19 @@ import {
   Clock,
   CreditCard,
   Paperclip,
+  RotateCw,
   Send,
   ShieldCheck,
 } from 'lucide-react-native';
-import {
-  errorCodes,
-  isErrorWithCode,
-  pick,
-  types,
-} from '@react-native-documents/picker';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { ChatMessage as ApiChatMessage, ChatThread } from '../../../api/chat';
+import { useChatRoom } from '../../../hooks/useChatRoom';
+import AuthImage from '../../components/common/AuthImage';
+import {
+  ChatMessageAttachments,
+  PendingAttachmentsStrip,
+} from '../../components/common/ChatMessageAttachments';
+import StatusBanner from '../../components/common/StatusBanner';
 
 const GREEN = '#007E3E';
 const INK_DARK = '#3E3E3E';
@@ -45,31 +51,36 @@ const BRICOLAGE_EXTRABOLD_WEIGHT = Platform.select<'800' | undefined>({
   default: undefined,
 });
 
-export type ChatMessage = {
-  id: string;
-  sender: 'user' | 'vendor';
-  text: string;
-  time: string;
-};
+export type ChatMessage = ApiChatMessage;
 
 export type ChatConversationScreenProps = {
   onBack?: () => void;
   onFinalizeVendor?: () => void;
+  threadId?: string;
+  thread?: ChatThread;
   vendorName?: string;
   vendorTag?: string;
   vendorAvatar?: string;
+  vendorAvatarUrl?: string | null;
   priceEstimate?: string;
   subsidyEstimate?: string;
+  isFocused?: boolean;
+  onMessagesRead?: (threadId: string) => void;
 };
 
 export default function ChatConversationScreen({
   onBack,
   onFinalizeVendor,
-  vendorName = 'GreenPower India',
-  vendorTag = 'Battery Storage - 5kW',
-  vendorAvatar = 'GP',
-  priceEstimate = '₹2.72 L',
-  subsidyEstimate = '~₹78k subsidy est.',
+  threadId,
+  thread,
+  vendorName,
+  vendorTag,
+  vendorAvatar,
+  vendorAvatarUrl,
+  priceEstimate,
+  subsidyEstimate,
+  isFocused = true,
+  onMessagesRead,
 }: ChatConversationScreenProps) {
   const insets = useSafeAreaInsets();
   const scrollViewRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
@@ -81,12 +92,43 @@ export default function ChatConversationScreen({
   const [inputFocused, setInputFocused] = useState(false);
   const [estimateExpanded, setEstimateExpanded] = useState(false);
 
+  const resolvedThreadId = threadId ?? thread?.id;
+  const resolvedVendorName = vendorName ?? thread?.name ?? 'Solar Vendor';
+  const resolvedVendorTag = vendorTag ?? thread?.tag ?? 'Solar Project';
+  const resolvedVendorAvatar = vendorAvatar ?? thread?.avatar ?? 'ZB';
+  const resolvedAvatarUrl = vendorAvatarUrl ?? thread?.avatarUrl ?? null;
+  const resolvedPriceEstimate = priceEstimate ?? thread?.priceEstimate;
+  const resolvedSubsidyEstimate = subsidyEstimate ?? thread?.subsidyEstimate;
+
+  const {
+    messages,
+    loading,
+    refreshing,
+    error,
+    sendError,
+    pendingAttachments,
+    clearError,
+    clearSendError,
+    refresh,
+    send,
+    retryMessage,
+    removeAttachment,
+    pickFromCamera,
+    pickFromGallery,
+    pickFromDocuments,
+  } = useChatRoom({
+    threadId: resolvedThreadId,
+    isFocused,
+    defaultRole: 'customer',
+    onMessagesRead,
+  });
+
   useEffect(() => {
     if (Platform.OS !== 'android') {
       return;
     }
     let timer: ReturnType<typeof setTimeout> | null = null;
-    const showSub = Keyboard.addListener('keyboardDidShow', (event) => {
+    const showSub = Keyboard.addListener('keyboardDidShow', event => {
       if (keyboardOpenRef.current) {
         return;
       }
@@ -124,84 +166,56 @@ export default function ChatConversationScreen({
       hideSub.remove();
     };
   }, []);
-  const [messages, setMessages] = useState<ChatMessage[]>([
-    {
-      id: '1',
-      sender: 'user',
-      text: 'Can you share the pricing including installation and warranty?',
-      time: '12:00 PM',
-    },
-    {
-      id: '2',
-      sender: 'vendor',
-      text: 'Hi Chandra, thank you for selecting us. We can offer you high-efficiency Tier-1 panels.',
-      time: '12:00 PM',
-    },
-  ]);
 
-  const handleSend = () => {
-    if (!inputText.trim()) return;
-
-    const newMessage: ChatMessage = {
-      id: Date.now().toString(),
-      sender: 'user',
-      text: inputText.trim(),
-      time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-    };
-
-    setMessages((prev) => [...prev, newMessage]);
-    setInputText('');
-    setTimeout(() => {
-      scrollViewRef.current?.scrollToEnd({ animated: true });
-    }, 60);
-  };
-
-  const handleAttachFile = async () => {
-    try {
-      const picked = await pick({
-        allowMultiSelection: false,
-        type: [types.images, types.pdf],
-      });
-      if (picked && picked.length > 0) {
-        const fileName = picked[0].name ?? 'solar_document.pdf';
-        const attachmentMessage: ChatMessage = {
-          id: Date.now().toString(),
-          sender: 'user',
-          text: `📎 ${fileName}`,
-          time: new Date().toLocaleTimeString([], {
-            hour: '2-digit',
-            minute: '2-digit',
-          }),
-        };
-        setMessages((prev) => [...prev, attachmentMessage]);
-        setTimeout(() => {
-          scrollViewRef.current?.scrollToEnd({ animated: true });
-        }, 60);
-      }
-    } catch (error) {
-      if (isErrorWithCode(error) && error.code === errorCodes.OPERATION_CANCELED) {
-        return;
-      }
-      const fallbackMessage: ChatMessage = {
-        id: Date.now().toString(),
-        sender: 'user',
-        text: '📎 site_photo.jpg',
-        time: new Date().toLocaleTimeString([], {
-          hour: '2-digit',
-          minute: '2-digit',
-        }),
-      };
-      setMessages((prev) => [...prev, fallbackMessage]);
-      setTimeout(() => {
+  useEffect(() => {
+    if (messages.length > 0) {
+      const timer = setTimeout(() => {
         scrollViewRef.current?.scrollToEnd({ animated: true });
       }, 60);
+      return () => clearTimeout(timer);
     }
+  }, [messages.length]);
+
+  const handleSend = async () => {
+    const trimmed = inputText.trim();
+    if (!trimmed && pendingAttachments.length === 0) return;
+
+    setInputText('');
+    await send(trimmed);
   };
+
+  const handleAttachFile = () => {
+    Alert.alert('Add Attachment', 'Choose attachment source (max 10 MB)', [
+      {
+        text: 'Camera',
+        onPress: () => {
+          pickFromCamera().catch(() => {});
+        },
+      },
+      {
+        text: 'Photo Gallery',
+        onPress: () => {
+          pickFromGallery().catch(() => {});
+        },
+      },
+      {
+        text: 'PDF / Document',
+        onPress: () => {
+          pickFromDocuments().catch(() => {});
+        },
+      },
+      { text: 'Cancel', style: 'cancel' },
+    ]);
+  };
+
+  const canSend =
+    Boolean(resolvedThreadId) &&
+    (inputText.trim().length > 0 || pendingAttachments.length > 0);
 
   return (
     <View
       style={styles.root}
-      onLayout={(e) => {
+      onLayout={e => {
         const h = e.nativeEvent.layout.height;
         currentHeightRef.current = h;
         if (initialHeightRef.current === null) {
@@ -228,23 +242,36 @@ export default function ChatConversationScreen({
             accessibilityLabel="Back"
             accessibilityRole="button"
             onPress={onBack}
-            style={({ pressed }) => [styles.backTrigger, pressed && styles.pressed]}
+            style={({ pressed }) => [
+              styles.backTrigger,
+              pressed && styles.pressed,
+            ]}
           >
             <ArrowLeft size={18} color="#141414" strokeWidth={2.4} />
           </Pressable>
 
           {/* Avatar wrapper (width: 44, height: 44, radius: 22, background: #007E3E) */}
           <View style={styles.avatarWrapper}>
-            <Text style={styles.avatarText}>{vendorAvatar}</Text>
+            {resolvedAvatarUrl ? (
+              <AuthImage
+                source={{ uri: resolvedAvatarUrl }}
+                style={styles.avatarImage}
+                fallback={
+                  <Text style={styles.avatarText}>{resolvedVendorAvatar}</Text>
+                }
+              />
+            ) : (
+              <Text style={styles.avatarText}>{resolvedVendorAvatar}</Text>
+            )}
           </View>
 
           {/* Vendor Info Column */}
           <View style={styles.headerInfoCol}>
             <Text style={styles.headerVendorName} numberOfLines={1}>
-              {vendorName}
+              {resolvedVendorName}
             </Text>
             <Text style={styles.headerVendorTag} numberOfLines={1}>
-              {vendorTag}
+              {resolvedVendorTag}
             </Text>
           </View>
         </View>
@@ -263,134 +290,272 @@ export default function ChatConversationScreen({
           ]}
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}
+          refreshControl={
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={() => {
+                refresh().catch(() => {});
+              }}
+              tintColor={GREEN}
+              colors={[GREEN]}
+            />
+          }
         >
           {/* ==================================================================
-              2. TOP PINNED ESTIMATE CARD (Expandable / Collapsible)
+              2. TOP PINNED ESTIMATE CARD (only when server/prop data exists)
              ================================================================== */}
-          <View style={styles.estimateCard}>
-            <View style={styles.estimateTopRow}>
-              <Text style={styles.estimatePriceText}>{priceEstimate}</Text>
+          {resolvedPriceEstimate ? (
+            <View style={styles.estimateCard}>
+              <View style={styles.estimateTopRow}>
+                <Text style={styles.estimatePriceText}>
+                  {resolvedPriceEstimate}
+                </Text>
 
-              <Pressable
-                accessibilityLabel={estimateExpanded ? 'Collapse estimate' : 'Expand estimate'}
-                accessibilityRole="button"
-                onPress={() => setEstimateExpanded((prev) => !prev)}
-                style={({ pressed }) => [
-                  styles.dropdownBtn,
-                  pressed && styles.pressed,
-                ]}
-              >
-                {estimateExpanded ? (
-                  <ChevronUp size={20} color="#6B7280" strokeWidth={2.2} />
-                ) : (
-                  <ChevronDown size={20} color="#6B7280" strokeWidth={2.2} />
-                )}
-              </Pressable>
-            </View>
-
-            <Text style={styles.estimateSubsidyText}>{subsidyEstimate}</Text>
-
-            {/* Expanded Content */}
-            {estimateExpanded && (
-              <View style={styles.expandedContent}>
-                {/* Tech Specs Badges */}
-                <View style={styles.specsWrap}>
-                  <View style={styles.specBadge}>
-                    <Text style={styles.specBadgeLabel}>Panel: </Text>
-                    <Text style={styles.specBadgeValue}>Adani 545W</Text>
-                  </View>
-                  <View style={styles.specBadge}>
-                    <Text style={styles.specBadgeLabel}>Inverter: </Text>
-                    <Text style={styles.specBadgeValue}>Growatt</Text>
-                  </View>
-                </View>
-
-                <View style={styles.specsWrapSecondRow}>
-                  <View style={styles.specBadge}>
-                    <Text style={styles.specBadgeLabel}>Cable: </Text>
-                    <Text style={styles.specBadgeValue}>Polycab</Text>
-                  </View>
-                </View>
-
-                {/* Highlights Row */}
-                <View style={styles.highlightsRow}>
-                  <View style={styles.highlightItem}>
-                    <ShieldCheck size={18} color={GREEN} strokeWidth={2.2} />
-                    <Text style={styles.highlightText}>25yr warranty</Text>
-                  </View>
-
-                  <View style={styles.highlightItem}>
-                    <Clock size={18} color={GREEN} strokeWidth={2.2} />
-                    <Text style={styles.highlightText}>3 week install</Text>
-                  </View>
-
-                  <View style={styles.highlightItem}>
-                    <CreditCard size={18} color={GREEN} strokeWidth={2.2} />
-                    <Text style={styles.highlightText}>EMI available</Text>
-                  </View>
-                </View>
-
-                {/* Finalize Vendor Outline Button */}
                 <Pressable
+                  accessibilityLabel={
+                    estimateExpanded ? 'Collapse estimate' : 'Expand estimate'
+                  }
                   accessibilityRole="button"
-                  accessibilityLabel="Finalize Vendor"
-                  onPress={onFinalizeVendor}
+                  onPress={() => setEstimateExpanded(prev => !prev)}
                   style={({ pressed }) => [
-                    styles.finalizeBtn,
+                    styles.dropdownBtn,
                     pressed && styles.pressed,
                   ]}
                 >
-                  <Text style={styles.finalizeBtnText}>Finalize Vendor</Text>
+                  {estimateExpanded ? (
+                    <ChevronUp size={20} color="#6B7280" strokeWidth={2.2} />
+                  ) : (
+                    <ChevronDown size={20} color="#6B7280" strokeWidth={2.2} />
+                  )}
                 </Pressable>
               </View>
-            )}
-          </View>
+
+              {resolvedSubsidyEstimate ? (
+                <Text style={styles.estimateSubsidyText}>
+                  {resolvedSubsidyEstimate}
+                </Text>
+              ) : null}
+
+              {estimateExpanded && (
+                <View style={styles.expandedContent}>
+                  {(thread?.panelBrand ||
+                    thread?.inverterBrand ||
+                    thread?.cableBrand) && (
+                    <View style={styles.specsWrap}>
+                      {thread?.panelBrand ? (
+                        <View style={styles.specBadge}>
+                          <Text style={styles.specBadgeLabel}>Panel: </Text>
+                          <Text style={styles.specBadgeValue}>
+                            {thread.panelBrand}
+                          </Text>
+                        </View>
+                      ) : null}
+                      {thread?.inverterBrand ? (
+                        <View style={styles.specBadge}>
+                          <Text style={styles.specBadgeLabel}>Inverter: </Text>
+                          <Text style={styles.specBadgeValue}>
+                            {thread.inverterBrand}
+                          </Text>
+                        </View>
+                      ) : null}
+                      {thread?.cableBrand ? (
+                        <View style={styles.specBadge}>
+                          <Text style={styles.specBadgeLabel}>Cable: </Text>
+                          <Text style={styles.specBadgeValue}>
+                            {thread.cableBrand}
+                          </Text>
+                        </View>
+                      ) : null}
+                    </View>
+                  )}
+
+                  {(thread?.warrantyLabel ||
+                    thread?.installTimeLabel ||
+                    thread?.financingAssist !== null) && (
+                    <View style={styles.highlightsRow}>
+                      {thread?.warrantyLabel ? (
+                        <View style={styles.highlightItem}>
+                          <ShieldCheck
+                            size={18}
+                            color={GREEN}
+                            strokeWidth={2.2}
+                          />
+                          <Text style={styles.highlightText}>
+                            {thread.warrantyLabel}
+                          </Text>
+                        </View>
+                      ) : null}
+
+                      {thread?.installTimeLabel ? (
+                        <View style={styles.highlightItem}>
+                          <Clock size={18} color={GREEN} strokeWidth={2.2} />
+                          <Text style={styles.highlightText}>
+                            {thread.installTimeLabel}
+                          </Text>
+                        </View>
+                      ) : null}
+
+                      {thread?.financingAssist ? (
+                        <View style={styles.highlightItem}>
+                          <CreditCard
+                            size={18}
+                            color={GREEN}
+                            strokeWidth={2.2}
+                          />
+                          <Text style={styles.highlightText}>EMI available</Text>
+                        </View>
+                      ) : null}
+                    </View>
+                  )}
+
+                  {onFinalizeVendor ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="Finalize Vendor"
+                      onPress={onFinalizeVendor}
+                      style={({ pressed }) => [
+                        styles.finalizeBtn,
+                        pressed && styles.pressed,
+                      ]}
+                    >
+                      <Text style={styles.finalizeBtnText}>Finalize Vendor</Text>
+                    </Pressable>
+                  ) : null}
+                </View>
+              )}
+            </View>
+          ) : null}
+
+          {error ? (
+            <View style={styles.bannerWrap}>
+              <StatusBanner
+                message={error}
+                variant="error"
+                onRetry={() => {
+                  refresh().catch(() => {});
+                }}
+                onDismiss={clearError}
+              />
+            </View>
+          ) : null}
+
+          {sendError ? (
+            <View style={styles.bannerWrap}>
+              <StatusBanner
+                message={sendError}
+                variant="error"
+                onDismiss={clearSendError}
+              />
+            </View>
+          ) : null}
 
           {/* ==================================================================
               3. MESSAGES FLOW
              ================================================================== */}
-          <View style={styles.messagesContainer}>
-            {messages.map((msg) => {
-              const isUser = msg.sender === 'user';
-              return (
-                <View
-                  key={msg.id}
-                  style={[
-                    styles.messageGroup,
-                    isUser ? styles.messageGroupUser : styles.messageGroupVendor,
-                  ]}
-                >
-                  {/* Message Bubble */}
+          {loading && messages.length === 0 ? (
+            <View style={styles.stateBox}>
+              <ActivityIndicator size="large" color={GREEN} />
+              <Text style={styles.stateText}>Loading messages...</Text>
+            </View>
+          ) : messages.length === 0 && !error ? (
+            <View style={styles.stateBox}>
+              <Text style={styles.stateText}>
+                No messages yet. Say hello to start the conversation.
+              </Text>
+            </View>
+          ) : (
+            <View style={styles.messagesContainer}>
+              {messages.map(msg => {
+                const isUser = msg.sender === 'user';
+                const isSending = msg.status === 'sending';
+                const isFailed = msg.status === 'failed';
+
+                return (
                   <View
+                    key={msg.id}
                     style={[
-                      styles.bubble,
-                      isUser ? styles.bubbleUser : styles.bubbleVendor,
+                      styles.messageGroup,
+                      isUser
+                        ? styles.messageGroupUser
+                        : styles.messageGroupVendor,
                     ]}
                   >
-                    <Text
+                    {/* Message Bubble */}
+                    <View
                       style={[
-                        styles.bubbleText,
-                        isUser ? styles.bubbleTextUser : styles.bubbleTextVendor,
+                        styles.bubble,
+                        isUser ? styles.bubbleUser : styles.bubbleVendor,
+                        isSending && styles.bubbleSending,
+                        isFailed && styles.bubbleFailed,
                       ]}
                     >
-                      {msg.text}
-                    </Text>
-                  </View>
+                      <ChatMessageAttachments
+                        attachments={msg.attachments}
+                        isOwnMessage={isUser}
+                        isSent={msg.status === 'sent'}
+                      />
+                      {msg.text ? (
+                        <Text
+                          style={[
+                            styles.bubbleText,
+                            isUser
+                              ? styles.bubbleTextUser
+                              : styles.bubbleTextVendor,
+                            msg.attachments.length > 0 && styles.bubbleTextGap,
+                          ]}
+                        >
+                          {msg.text}
+                        </Text>
+                      ) : null}
+                    </View>
 
-                  {/* Timestamp */}
-                  <Text
-                    style={[
-                      styles.timestampText,
-                      isUser ? styles.timestampUser : styles.timestampVendor,
-                    ]}
-                  >
-                    {msg.time}
-                  </Text>
-                </View>
-              );
-            })}
-          </View>
+                    {/* Timestamp / Optimistic Status + Retry */}
+                    <View
+                      style={[
+                        styles.statusRow,
+                        isUser ? styles.timestampUser : styles.timestampVendor,
+                      ]}
+                    >
+                      {isSending ? (
+                        <>
+                          <ActivityIndicator size="small" color={MUTED_GRAY} />
+                          <Text style={styles.timestampText}>Sending...</Text>
+                        </>
+                      ) : isFailed ? (
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel="Retry sending message"
+                          onPress={() => {
+                            retryMessage(msg.clientTempId || msg.id).catch(
+                              () => {},
+                            );
+                          }}
+                          style={styles.retryRow}
+                        >
+                          <RotateCw
+                            size={12}
+                            color="#B91C1C"
+                            strokeWidth={2.2}
+                          />
+                          <Text style={styles.failedText}>
+                            Failed · Tap to retry
+                          </Text>
+                        </Pressable>
+                      ) : msg.time ? (
+                        <Text style={styles.timestampText}>{msg.time}</Text>
+                      ) : null}
+                    </View>
+                  </View>
+                );
+              })}
+            </View>
+          )}
         </ScrollView>
+
+        <PendingAttachmentsStrip
+          attachments={pendingAttachments}
+          onRemove={removeAttachment}
+        />
 
         {/* ==================================================================
             4. BOTTOM INPUT BAR (Type a message frame + Send button)
@@ -452,8 +617,13 @@ export default function ChatConversationScreen({
           <Pressable
             accessibilityLabel="Send message"
             accessibilityRole="button"
+            disabled={!canSend}
             onPress={handleSend}
-            style={({ pressed }) => [styles.sendBtn, pressed && styles.pressed]}
+            style={({ pressed }) => [
+              styles.sendBtn,
+              !canSend && styles.sendBtnDisabled,
+              pressed && canSend && styles.pressed,
+            ]}
           >
             <Send size={19} color="#FFFFFF" strokeWidth={2.4} />
           </Pressable>
@@ -509,6 +679,11 @@ const styles = StyleSheet.create({
     backgroundColor: GREEN,
     alignItems: 'center',
     justifyContent: 'center',
+    overflow: 'hidden',
+  },
+  avatarImage: {
+    width: '100%',
+    height: '100%',
   },
   avatarText: {
     fontFamily: BRICOLAGE_EXTRABOLD_FONT,
@@ -555,6 +730,25 @@ const styles = StyleSheet.create({
   scrollContent: {
     paddingHorizontal: 16,
     paddingTop: 16,
+    flexGrow: 1,
+  },
+
+  bannerWrap: {
+    marginBottom: 12,
+  },
+  stateBox: {
+    paddingVertical: 40,
+    paddingHorizontal: 20,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 10,
+  },
+  stateText: {
+    fontFamily: 'Manrope',
+    fontWeight: '500',
+    fontSize: 13,
+    color: MUTED_GRAY,
+    textAlign: 'center',
   },
 
   /* Top Estimate Card */
@@ -604,13 +798,9 @@ const styles = StyleSheet.create({
   },
   specsWrap: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     gap: 8,
-  },
-  specsWrapSecondRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginTop: -6,
   },
   specBadge: {
     backgroundColor: '#F3F4F6',
@@ -698,6 +888,13 @@ const styles = StyleSheet.create({
     borderColor: BORDER_LIGHT,
     borderTopLeftRadius: 4,
   },
+  bubbleSending: {
+    opacity: 0.72,
+  },
+  bubbleFailed: {
+    borderWidth: 1.5,
+    borderColor: '#DC2626',
+  },
 
   /* Bubble Texts */
   bubbleText: {
@@ -707,6 +904,9 @@ const styles = StyleSheet.create({
     lineHeight: 20,
     letterSpacing: 0,
   },
+  bubbleTextGap: {
+    marginTop: 8,
+  },
   bubbleTextUser: {
     color: '#FFFFFF',
   },
@@ -714,13 +914,30 @@ const styles = StyleSheet.create({
     color: INK_DARK,
   },
 
-  /* Timestamps */
+  /* Timestamps & Status */
+  statusRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  retryRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
   timestampText: {
     fontFamily: 'Manrope',
     fontWeight: '500',
     fontSize: 11,
     lineHeight: 14,
     color: MUTED_GRAY,
+  },
+  failedText: {
+    fontFamily: 'Manrope',
+    fontWeight: '600',
+    fontSize: 11,
+    lineHeight: 14,
+    color: '#B91C1C',
   },
   timestampUser: {
     alignSelf: 'flex-end',
@@ -784,5 +1001,8 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.25,
     shadowRadius: 8,
     elevation: 3,
+  },
+  sendBtnDisabled: {
+    opacity: 0.5,
   },
 });

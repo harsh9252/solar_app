@@ -1,11 +1,14 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ActivityIndicator,
+  Alert,
   Image,
   ImageSourcePropType,
   Keyboard,
   KeyboardAvoidingView,
   Platform,
   Pressable,
+  RefreshControl,
   ScrollView,
   StatusBar,
   StyleSheet,
@@ -13,8 +16,20 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import { ArrowLeft, Paperclip, Send } from 'lucide-react-native';
+import { ArrowLeft, Paperclip, RotateCw, Send } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import {
+  ChatMessage as ApiChatMessage,
+  ChatThread,
+  makeMonogram,
+} from '../../../api/chat';
+import { useChatRoom } from '../../../hooks/useChatRoom';
+import AuthImage from '../../components/common/AuthImage';
+import {
+  ChatMessageAttachments,
+  PendingAttachmentsStrip,
+} from '../../components/common/ChatMessageAttachments';
+import StatusBanner from '../../components/common/StatusBanner';
 
 const GREEN = '#007E3E';
 const INK_DARK = '#141414';
@@ -41,18 +56,30 @@ export type VendorChatMessage = {
 
 export type VendorChatConversationScreenProps = {
   onBack?: () => void;
+  threadId?: string;
+  thread?: ChatThread;
   customerName?: string;
   customerTag?: string;
   customerAvatar?: ImageSourcePropType;
+  customerAvatarUrl?: string | null;
+  customerMonogram?: string;
   initialMessages?: VendorChatMessage[];
+  isFocused?: boolean;
+  onMessagesRead?: (threadId: string) => void;
 };
 
 export default function VendorChatConversationScreen({
   onBack,
-  customerName = 'Akash Sangwan',
-  customerTag = 'Battery Storage - 5kW',
-  customerAvatar = require('../../assets/chat/akash-sangwan.jpg'),
+  threadId,
+  thread,
+  customerName,
+  customerTag,
+  customerAvatar,
+  customerAvatarUrl,
+  customerMonogram,
   initialMessages = [],
+  isFocused = true,
+  onMessagesRead,
 }: VendorChatConversationScreenProps) {
   const insets = useSafeAreaInsets();
   const scrollViewRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
@@ -62,7 +89,55 @@ export default function VendorChatConversationScreen({
   const [androidKeyboardHeight, setAndroidKeyboardHeight] = useState(0);
   const [inputText, setInputText] = useState('');
   const [inputFocused, setInputFocused] = useState(false);
-  const [messages, setMessages] = useState<VendorChatMessage[]>(initialMessages);
+
+  const resolvedThreadId = threadId ?? thread?.id;
+  const resolvedCustomerName = customerName ?? thread?.name ?? 'Customer';
+  const resolvedCustomerTag = customerTag ?? thread?.tag ?? 'Solar Project';
+  const resolvedAvatarUrl = customerAvatarUrl ?? thread?.avatarUrl ?? null;
+  const resolvedMonogram =
+    customerMonogram ?? thread?.avatar ?? makeMonogram(resolvedCustomerName, 'ZB');
+
+  const normalizedInitialMessages = useMemo<ApiChatMessage[]>(
+    () =>
+      initialMessages.map(msg => ({
+        id: msg.id,
+        threadId: resolvedThreadId ?? '',
+        sender: msg.sender === 'user' ? 'user' : 'other',
+        senderId: null,
+        senderRole: msg.sender === 'user' ? 'vendor' : 'customer',
+        senderName: null,
+        text: msg.text,
+        attachments: [],
+        createdAt: null,
+        time: '',
+        status: 'sent',
+      })),
+    [initialMessages, resolvedThreadId],
+  );
+
+  const {
+    messages,
+    loading,
+    refreshing,
+    error,
+    sendError,
+    pendingAttachments,
+    clearError,
+    clearSendError,
+    refresh,
+    send,
+    retryMessage,
+    removeAttachment,
+    pickFromCamera,
+    pickFromGallery,
+    pickFromDocuments,
+  } = useChatRoom({
+    threadId: resolvedThreadId,
+    isFocused,
+    defaultRole: 'vendor',
+    initialMessages: normalizedInitialMessages,
+    onMessagesRead,
+  });
 
   /* Keep the input bar above the on-screen keyboard and keep the thread clear
      of it. On Android with `adjustResize` the window may already shrink, so only
@@ -72,7 +147,7 @@ export default function VendorChatConversationScreen({
       return;
     }
     let timer: ReturnType<typeof setTimeout> | null = null;
-    const showSub = Keyboard.addListener('keyboardDidShow', (event) => {
+    const showSub = Keyboard.addListener('keyboardDidShow', event => {
       if (keyboardOpenRef.current) {
         return;
       }
@@ -87,7 +162,8 @@ export default function VendorChatConversationScreen({
         }
         const initialH = initialHeightRef.current;
         const currentH = currentHeightRef.current;
-        const shrunkBy = initialH !== null ? Math.max(0, initialH - currentH) : 0;
+        const shrunkBy =
+          initialH !== null ? Math.max(0, initialH - currentH) : 0;
         const needed = Math.max(0, kbHeight - shrunkBy);
         setAndroidKeyboardHeight(needed);
         scrollViewRef.current?.scrollToEnd({ animated: true });
@@ -110,23 +186,55 @@ export default function VendorChatConversationScreen({
     };
   }, []);
 
-  const handleSend = () => {
-    if (!inputText.trim()) return;
+  useEffect(() => {
+    if (messages.length > 0) {
+      const timer = setTimeout(() => {
+        scrollViewRef.current?.scrollToEnd({ animated: true });
+      }, 60);
+      return () => clearTimeout(timer);
+    }
+  }, [messages.length]);
 
-    setMessages((prev) => [
-      ...prev,
-      { id: Date.now().toString(), sender: 'user', text: inputText.trim() },
-    ]);
+  const handleSend = async () => {
+    const trimmed = inputText.trim();
+    if (!trimmed && pendingAttachments.length === 0) return;
+
     setInputText('');
-    setTimeout(() => {
-      scrollViewRef.current?.scrollToEnd({ animated: true });
-    }, 60);
+    await send(trimmed);
   };
+
+  const handleAttachFile = () => {
+    Alert.alert('Add Attachment', 'Choose attachment source (max 10 MB)', [
+      {
+        text: 'Camera',
+        onPress: () => {
+          pickFromCamera().catch(() => {});
+        },
+      },
+      {
+        text: 'Photo Gallery',
+        onPress: () => {
+          pickFromGallery().catch(() => {});
+        },
+      },
+      {
+        text: 'PDF / Document',
+        onPress: () => {
+          pickFromDocuments().catch(() => {});
+        },
+      },
+      { text: 'Cancel', style: 'cancel' },
+    ]);
+  };
+
+  const canSend =
+    Boolean(resolvedThreadId) &&
+    (inputText.trim().length > 0 || pendingAttachments.length > 0);
 
   return (
     <View
       style={styles.root}
-      onLayout={(e) => {
+      onLayout={e => {
         const h = e.nativeEvent.layout.height;
         currentHeightRef.current = h;
         if (initialHeightRef.current === null) {
@@ -150,15 +258,33 @@ export default function VendorChatConversationScreen({
         </Pressable>
 
         <View style={styles.avatarWrapper}>
-          <Image source={customerAvatar} style={styles.avatarImage} />
+          {resolvedAvatarUrl ? (
+            <AuthImage
+              source={{ uri: resolvedAvatarUrl }}
+              style={styles.avatarImage}
+              fallback={
+                <View style={styles.avatarFallback}>
+                  <Text style={styles.avatarFallbackText}>
+                    {resolvedMonogram}
+                  </Text>
+                </View>
+              }
+            />
+          ) : customerAvatar ? (
+            <Image source={customerAvatar} style={styles.avatarImage} />
+          ) : (
+            <View style={styles.avatarFallback}>
+              <Text style={styles.avatarFallbackText}>{resolvedMonogram}</Text>
+            </View>
+          )}
         </View>
 
         <View style={styles.headerInfoCol}>
           <Text style={styles.customerNameText} numberOfLines={1}>
-            {customerName}
+            {resolvedCustomerName}
           </Text>
           <Text style={styles.customerTagText} numberOfLines={1}>
-            {customerTag}
+            {resolvedCustomerTag}
           </Text>
         </View>
       </View>
@@ -173,36 +299,134 @@ export default function VendorChatConversationScreen({
           contentContainerStyle={styles.scrollContent}
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}
+          refreshControl={
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={() => {
+                refresh().catch(() => {});
+              }}
+              tintColor={GREEN}
+              colors={[GREEN]}
+            />
+          }
         >
-          {messages.map((msg) => {
-            const isUser = msg.sender === 'user';
-            return (
-              <View
-                key={msg.id}
-                style={[
-                  styles.bubbleRow,
-                  isUser ? styles.bubbleRowUser : styles.bubbleRowCustomer,
-                ]}
-              >
+          {error ? (
+            <View style={styles.bannerWrap}>
+              <StatusBanner
+                message={error}
+                variant="error"
+                onRetry={() => {
+                  refresh().catch(() => {});
+                }}
+                onDismiss={clearError}
+              />
+            </View>
+          ) : null}
+
+          {sendError ? (
+            <View style={styles.bannerWrap}>
+              <StatusBanner
+                message={sendError}
+                variant="error"
+                onDismiss={clearSendError}
+              />
+            </View>
+          ) : null}
+
+          {loading && messages.length === 0 ? (
+            <View style={styles.stateBox}>
+              <ActivityIndicator size="large" color={GREEN} />
+              <Text style={styles.stateText}>Loading messages...</Text>
+            </View>
+          ) : messages.length === 0 && !error ? (
+            <View style={styles.stateBox}>
+              <Text style={styles.stateText}>
+                No messages yet. Say hello to start the conversation.
+              </Text>
+            </View>
+          ) : (
+            messages.map(msg => {
+              const isUser = msg.sender === 'user';
+              const isSending = msg.status === 'sending';
+              const isFailed = msg.status === 'failed';
+
+              return (
                 <View
+                  key={msg.id}
                   style={[
-                    styles.bubble,
-                    isUser ? styles.bubbleUser : styles.bubbleCustomer,
+                    styles.bubbleRow,
+                    isUser ? styles.bubbleRowUser : styles.bubbleRowCustomer,
                   ]}
                 >
-                  <Text
+                  <View
                     style={[
-                      styles.bubbleText,
-                      isUser ? styles.bubbleTextUser : styles.bubbleTextCustomer,
+                      styles.bubble,
+                      isUser ? styles.bubbleUser : styles.bubbleCustomer,
+                      isSending && styles.bubbleSending,
+                      isFailed && styles.bubbleFailed,
                     ]}
                   >
-                    {msg.text}
-                  </Text>
+                    <ChatMessageAttachments
+                      attachments={msg.attachments}
+                      isOwnMessage={isUser}
+                      isSent={msg.status === 'sent'}
+                    />
+                    {msg.text ? (
+                      <Text
+                        style={[
+                          styles.bubbleText,
+                          isUser
+                            ? styles.bubbleTextUser
+                            : styles.bubbleTextCustomer,
+                          msg.attachments.length > 0 && styles.bubbleTextGap,
+                        ]}
+                      >
+                        {msg.text}
+                      </Text>
+                    ) : null}
+                  </View>
+
+                  <View
+                    style={[
+                      styles.statusRow,
+                      isUser ? styles.timestampUser : styles.timestampCustomer,
+                    ]}
+                  >
+                    {isSending ? (
+                      <>
+                        <ActivityIndicator size="small" color={MUTED_GRAY} />
+                        <Text style={styles.timestampText}>Sending...</Text>
+                      </>
+                    ) : isFailed ? (
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel="Retry sending message"
+                        onPress={() => {
+                          retryMessage(msg.clientTempId || msg.id).catch(
+                            () => {},
+                          );
+                        }}
+                        style={styles.retryRow}
+                      >
+                        <RotateCw size={12} color="#B91C1C" strokeWidth={2.2} />
+                        <Text style={styles.failedText}>
+                          Failed · Tap to retry
+                        </Text>
+                      </Pressable>
+                    ) : msg.time ? (
+                      <Text style={styles.timestampText}>{msg.time}</Text>
+                    ) : null}
+                  </View>
                 </View>
-              </View>
-            );
-          })}
+              );
+            })
+          )}
         </ScrollView>
+
+        <PendingAttachmentsStrip
+          attachments={pendingAttachments}
+          onRemove={removeAttachment}
+        />
 
         {/* ==================================================================
             2. BOTTOM INPUT BAR (message frame + send button)
@@ -249,6 +473,7 @@ export default function VendorChatConversationScreen({
               accessibilityLabel="Attach file"
               accessibilityRole="button"
               hitSlop={8}
+              onPress={handleAttachFile}
               style={({ pressed }) => [styles.attachBtn, pressed && styles.pressed]}
             >
               <Paperclip
@@ -262,8 +487,13 @@ export default function VendorChatConversationScreen({
           <Pressable
             accessibilityLabel="Send message"
             accessibilityRole="button"
+            disabled={!canSend}
             onPress={handleSend}
-            style={({ pressed }) => [styles.sendBtn, pressed && styles.pressed]}
+            style={({ pressed }) => [
+              styles.sendBtn,
+              !canSend && styles.sendBtnDisabled,
+              pressed && canSend && styles.pressed,
+            ]}
           >
             <Send size={19} color="#FFFFFF" strokeWidth={2.4} />
           </Pressable>
@@ -321,6 +551,21 @@ const styles = StyleSheet.create({
     width: '100%',
     height: '100%',
   },
+  avatarFallback: {
+    width: '100%',
+    height: '100%',
+    backgroundColor: 'rgba(0, 126, 62, 0.07)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  avatarFallbackText: {
+    fontFamily: BRICOLAGE_BOLD_FONT,
+    fontWeight: BRICOLAGE_BOLD_WEIGHT,
+    fontSize: 14,
+    lineHeight: 14,
+    color: GREEN,
+    includeFontPadding: false,
+  },
   headerInfoCol: {
     flex: 1,
     justifyContent: 'center',
@@ -355,8 +600,27 @@ const styles = StyleSheet.create({
     gap: 12,
   },
 
+  bannerWrap: {
+    marginBottom: 4,
+  },
+  stateBox: {
+    paddingVertical: 40,
+    paddingHorizontal: 20,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 10,
+  },
+  stateText: {
+    fontFamily: 'Manrope',
+    fontWeight: '500',
+    fontSize: 13,
+    color: MUTED_GRAY,
+    textAlign: 'center',
+  },
+
   bubbleRow: {
     maxWidth: '82%',
+    gap: 4,
   },
   bubbleRowUser: {
     alignSelf: 'flex-end',
@@ -379,6 +643,13 @@ const styles = StyleSheet.create({
     borderColor: BORDER_LIGHT,
     borderTopLeftRadius: 4,
   },
+  bubbleSending: {
+    opacity: 0.72,
+  },
+  bubbleFailed: {
+    borderWidth: 1.5,
+    borderColor: '#DC2626',
+  },
   bubbleText: {
     fontFamily: 'Manrope',
     fontWeight: '500',
@@ -386,11 +657,44 @@ const styles = StyleSheet.create({
     lineHeight: 20,
     letterSpacing: 0,
   },
+  bubbleTextGap: {
+    marginTop: 8,
+  },
   bubbleTextUser: {
     color: '#FFFFFF',
   },
   bubbleTextCustomer: {
     color: INK_DARK,
+  },
+  statusRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  retryRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  timestampText: {
+    fontFamily: 'Manrope',
+    fontWeight: '500',
+    fontSize: 11,
+    lineHeight: 14,
+    color: MUTED_GRAY,
+  },
+  failedText: {
+    fontFamily: 'Manrope',
+    fontWeight: '600',
+    fontSize: 11,
+    lineHeight: 14,
+    color: '#B91C1C',
+  },
+  timestampUser: {
+    alignSelf: 'flex-end',
+  },
+  timestampCustomer: {
+    alignSelf: 'flex-start',
   },
 
   bottomInputBar: {
@@ -451,5 +755,8 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.25,
     shadowRadius: 8,
     elevation: 3,
+  },
+  sendBtnDisabled: {
+    opacity: 0.5,
   },
 });

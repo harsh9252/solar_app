@@ -1,8 +1,9 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
-  Image,
+  ActivityIndicator,
   Platform,
   Pressable,
+  RefreshControl,
   ScrollView,
   StatusBar,
   StyleSheet,
@@ -14,12 +15,16 @@ import {
   Briefcase,
   FileText,
   Home,
-  MessageSquare,
   Search,
   User,
   X,
 } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { ChatThread } from '../../../api/chat';
+import { useChatThreads } from '../../../hooks/useChatThreads';
+import AuthImage from '../../components/common/AuthImage';
+import ChatTabIcon from '../../components/common/ChatTabIcon';
+import StatusBanner from '../../components/common/StatusBanner';
 import VendorChatConversationScreen from './VendorChatConversationScreen';
 
 const GREEN = '#007E3E';
@@ -42,56 +47,7 @@ const BRICOLAGE_BOLD_WEIGHT = Platform.select<'700' | undefined>({
 
 type ChatFilter = 'All' | 'Ongoing' | 'Completed';
 
-export interface VendorChatItem {
-  id: string;
-  avatar: number;
-  name: string;
-  time: string;
-  tag: string;
-  message: string;
-  unreadCount?: number;
-  category: 'Ongoing' | 'Completed';
-}
-
-const CHAT_ITEMS: VendorChatItem[] = [
-  {
-    id: '1',
-    avatar: require('../../assets/chat/akash-sangwan.jpg'),
-    name: 'Akash Sangwan',
-    time: '9:15 AM',
-    tag: 'Battery Storage - 5kW',
-    message: 'Our team can visit on Wednesday f...',
-    unreadCount: 2,
-    category: 'Ongoing',
-  },
-  {
-    id: '2',
-    avatar: require('../../assets/chat/lina-martinez.jpg'),
-    name: 'Lina Martinez',
-    time: '10:30 AM',
-    tag: 'Solar Panel Installation - 3kW',
-    message: 'Schedule a follow-up for next Tuesday.',
-    category: 'Ongoing',
-  },
-  {
-    id: '3',
-    avatar: require('../../assets/chat/james-lee.jpg'),
-    name: 'James Lee',
-    time: '1:00 PM',
-    tag: 'Inverter Setup - 6kW',
-    message: 'Consider customer feedback after installation.',
-    category: 'Completed',
-  },
-  {
-    id: '4',
-    avatar: require('../../assets/chat/priya-gupta.jpg'),
-    name: 'Priya Gupta',
-    time: '2:45 PM',
-    tag: 'Energy Efficiency Audit',
-    message: 'Propose additional energy-saving solutions.',
-    category: 'Completed',
-  },
-];
+export type VendorChatItem = ChatThread;
 
 export type VendorChatScreenProps = {
   onNavigateHome?: () => void;
@@ -100,6 +56,10 @@ export type VendorChatScreenProps = {
   onNavigateProfile?: () => void;
   onSelectChat?: (chat: VendorChatItem) => void;
   onSearch?: () => void;
+  initialProjectCode?: string;
+  initialThreadId?: string;
+  onClearInitialTarget?: () => void;
+  isFocused?: boolean;
 };
 
 export default function VendorChatScreen({
@@ -109,20 +69,75 @@ export default function VendorChatScreen({
   onNavigateProfile,
   onSelectChat,
   onSearch,
+  initialProjectCode,
+  initialThreadId,
+  onClearInitialTarget,
+  isFocused = true,
 }: VendorChatScreenProps) {
   const insets = useSafeAreaInsets();
   const [activeFilter, setActiveFilter] = useState<ChatFilter>('All');
   const [selectedChat, setSelectedChat] = useState<VendorChatItem | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState('');
+  const [bannerDismissed, setBannerDismissed] = useState(false);
+  const autoOpenedKeyRef = useRef<string | null>(null);
+
+  const {
+    threads,
+    totalUnread,
+    loading,
+    refreshing,
+    error,
+    refresh,
+    markRead,
+  } = useChatThreads({
+    enabled: isFocused && !selectedChat,
+  });
+
+  useEffect(() => {
+    setBannerDismissed(false);
+  }, [error]);
+
+  useEffect(() => {
+    const targetKey = initialThreadId || initialProjectCode;
+    if (!targetKey) {
+      autoOpenedKeyRef.current = null;
+      return;
+    }
+    if (autoOpenedKeyRef.current === targetKey || threads.length === 0) {
+      return;
+    }
+    const matched = threads.find(
+      item =>
+        (initialThreadId && item.id === initialThreadId) ||
+        (initialProjectCode &&
+          (item.projectCode === initialProjectCode ||
+            item.projectId === initialProjectCode)),
+    );
+    if (matched) {
+      autoOpenedKeyRef.current = targetKey;
+      setSelectedChat(matched);
+      markRead(matched.id);
+    }
+  }, [initialThreadId, initialProjectCode, threads, markRead]);
 
   if (selectedChat) {
+    const liveThread =
+      threads.find(item => item.id === selectedChat.id) ?? selectedChat;
     return (
       <VendorChatConversationScreen
-        onBack={() => setSelectedChat(null)}
-        customerName={selectedChat.name}
-        customerTag={selectedChat.tag}
-        customerAvatar={selectedChat.avatar}
+        onBack={() => {
+          setSelectedChat(null);
+          onClearInitialTarget?.();
+          refresh().catch(() => {});
+        }}
+        threadId={liveThread.id}
+        thread={liveThread}
+        customerName={liveThread.name}
+        customerTag={liveThread.tag}
+        customerAvatarUrl={liveThread.avatarUrl}
+        customerMonogram={liveThread.avatar}
+        isFocused={isFocused}
       />
     );
   }
@@ -130,13 +145,14 @@ export default function VendorChatScreen({
   const normalizedQuery = query.trim().toLowerCase();
   const baseChats =
     activeFilter === 'All'
-      ? CHAT_ITEMS
-      : CHAT_ITEMS.filter((item) => item.category === activeFilter);
+      ? threads
+      : threads.filter(item => item.category === activeFilter);
   const filteredChats = normalizedQuery
-    ? baseChats.filter(
-        (item) =>
-          item.name.toLowerCase().includes(normalizedQuery) ||
-          item.tag.toLowerCase().includes(normalizedQuery),
+    ? baseChats.filter(item =>
+        [item.name, item.tag, item.message, item.projectCode ?? '']
+          .join(' ')
+          .toLowerCase()
+          .includes(normalizedQuery),
       )
     : baseChats;
 
@@ -189,7 +205,10 @@ export default function VendorChatScreen({
               setSearchOpen(true);
               onSearch?.();
             }}
-            style={({ pressed }) => [styles.searchBtnBox, pressed && styles.pressed]}
+            style={({ pressed }) => [
+              styles.searchBtnBox,
+              pressed && styles.pressed,
+            ]}
           >
             <Search size={16} color="#FFFFFF" strokeWidth={2.4} />
           </Pressable>
@@ -203,6 +222,16 @@ export default function VendorChatScreen({
           { paddingBottom: insets.bottom + 100 },
         ]}
         showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={() => {
+              refresh().catch(() => {});
+            }}
+            tintColor={GREEN}
+            colors={[GREEN]}
+          />
+        }
       >
         {/* ==================================================================
             2. FILTER PILLS (All / Ongoing / Completed)
@@ -213,7 +242,7 @@ export default function VendorChatScreen({
           contentContainerStyle={styles.filterScroll}
           style={styles.filterWrap}
         >
-          {(['All', 'Ongoing', 'Completed'] as ChatFilter[]).map((tab) => {
+          {(['All', 'Ongoing', 'Completed'] as ChatFilter[]).map(tab => {
             const isActive = activeFilter === tab;
             return (
               <Pressable
@@ -241,58 +270,114 @@ export default function VendorChatScreen({
           })}
         </ScrollView>
 
+        {error && !bannerDismissed ? (
+          <View style={styles.bannerWrap}>
+            <StatusBanner
+              message={error}
+              variant="error"
+              onRetry={() => {
+                refresh().catch(() => {});
+              }}
+              onDismiss={() => setBannerDismissed(true)}
+            />
+          </View>
+        ) : null}
+
         {/* ==================================================================
             3. MESSAGE CARDS LIST (priority row layout)
            ================================================================== */}
-        <View style={styles.cardsList}>
-          {filteredChats.map((item, index) => (
-            <Pressable
-              key={item.id}
-              accessibilityRole="button"
-              accessibilityLabel={`${item.name}, ${item.tag}`}
-              onPress={() => {
-                setSelectedChat(item);
-                onSelectChat?.(item);
-              }}
-              style={({ pressed }) => [
-                styles.chatCard,
-                index === 0 && item.unreadCount ? styles.chatCardPriority : null,
-                pressed && styles.pressed,
-              ]}
-            >
-              {/* Profile image (width: 44, height: 44, radius: 20, border #E0DDD5) */}
-              <View style={styles.avatarWrapper}>
-                <Image source={item.avatar} style={styles.avatarImage} />
-              </View>
-
-              {/* Chat Info Column */}
-              <View style={styles.chatInfoCol}>
-                <View style={styles.cardTopRow}>
-                  <Text style={styles.customerNameText} numberOfLines={1}>
-                    {item.name}
-                  </Text>
-                  <Text style={styles.timeText}>{item.time}</Text>
-                </View>
-
-                <Text style={styles.tagGreenText} numberOfLines={1}>
-                  {item.tag}
-                </Text>
-
-                <View style={styles.cardBottomRow}>
-                  <Text style={styles.snippetGrayText} numberOfLines={1}>
-                    {item.message}
-                  </Text>
-
-                  {item.unreadCount ? (
-                    <View style={styles.unreadBadge}>
-                      <Text style={styles.unreadBadgeText}>{item.unreadCount}</Text>
+        {loading && threads.length === 0 ? (
+          <View style={styles.stateBox}>
+            <ActivityIndicator size="large" color={GREEN} />
+            <Text style={styles.stateSubtitle}>Loading conversations...</Text>
+          </View>
+        ) : filteredChats.length === 0 ? (
+          <View style={styles.stateBox}>
+            <Text style={styles.stateTitle}>
+              {normalizedQuery || activeFilter !== 'All'
+                ? 'No matching conversations'
+                : 'No messages yet'}
+            </Text>
+            <Text style={styles.stateSubtitle}>
+              {normalizedQuery || activeFilter !== 'All'
+                ? 'Try clearing your search or selecting All.'
+                : 'Project chat opens automatically once a customer finalizes your bid.'}
+            </Text>
+          </View>
+        ) : (
+          <View style={styles.cardsList}>
+            {filteredChats.map((item, index) => (
+              <Pressable
+                key={item.id}
+                accessibilityRole="button"
+                accessibilityLabel={`${item.name}, ${item.tag}`}
+                onPress={() => {
+                  markRead(item.id);
+                  setSelectedChat(item);
+                  onSelectChat?.(item);
+                }}
+                style={({ pressed }) => [
+                  styles.chatCard,
+                  (index === 0 && item.unreadCount > 0) || item.isPriority
+                    ? styles.chatCardPriority
+                    : null,
+                  pressed && styles.pressed,
+                ]}
+              >
+                {/* Profile image (width: 44, height: 44, radius: 20, border #E0DDD5) */}
+                <View style={styles.avatarWrapper}>
+                  {item.avatarUrl ? (
+                    <AuthImage
+                      source={{ uri: item.avatarUrl }}
+                      style={styles.avatarImage}
+                      fallback={
+                        <View style={styles.avatarFallback}>
+                          <Text style={styles.avatarFallbackText}>
+                            {item.avatar}
+                          </Text>
+                        </View>
+                      }
+                    />
+                  ) : (
+                    <View style={styles.avatarFallback}>
+                      <Text style={styles.avatarFallbackText}>
+                        {item.avatar}
+                      </Text>
                     </View>
-                  ) : null}
+                  )}
                 </View>
-              </View>
-            </Pressable>
-          ))}
-        </View>
+
+                {/* Chat Info Column */}
+                <View style={styles.chatInfoCol}>
+                  <View style={styles.cardTopRow}>
+                    <Text style={styles.customerNameText} numberOfLines={1}>
+                      {item.name}
+                    </Text>
+                    <Text style={styles.timeText}>{item.time}</Text>
+                  </View>
+
+                  <Text style={styles.tagGreenText} numberOfLines={1}>
+                    {item.tag}
+                  </Text>
+
+                  <View style={styles.cardBottomRow}>
+                    <Text style={styles.snippetGrayText} numberOfLines={1}>
+                      {item.message}
+                    </Text>
+
+                    {item.unreadCount > 0 ? (
+                      <View style={styles.unreadBadge}>
+                        <Text style={styles.unreadBadgeText}>
+                          {item.unreadCount}
+                        </Text>
+                      </View>
+                    ) : null}
+                  </View>
+                </View>
+              </Pressable>
+            ))}
+          </View>
+        )}
       </ScrollView>
 
       {/* ==================================================================
@@ -333,7 +418,12 @@ export default function VendorChatScreen({
           style={styles.navItem}
         >
           <View style={styles.activePill}>
-            <MessageSquare size={20} color={GREEN} strokeWidth={2.4} />
+            <ChatTabIcon
+              color={GREEN}
+              size={20}
+              strokeWidth={2.4}
+              unreadCount={totalUnread}
+            />
           </View>
         </Pressable>
 
@@ -477,6 +567,33 @@ const styles = StyleSheet.create({
     fontWeight: '500',
   },
 
+  bannerWrap: {
+    paddingHorizontal: 16,
+    marginBottom: 12,
+  },
+  stateBox: {
+    paddingHorizontal: 24,
+    paddingVertical: 48,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  stateTitle: {
+    fontFamily: 'Manrope',
+    fontWeight: '700',
+    fontSize: 15,
+    color: INK_DARK,
+    textAlign: 'center',
+  },
+  stateSubtitle: {
+    fontFamily: 'Manrope',
+    fontWeight: '500',
+    fontSize: 13,
+    color: MUTED_GRAY,
+    textAlign: 'center',
+    lineHeight: 19,
+  },
+
   /* Cards List */
   cardsList: {
     paddingHorizontal: 16,
@@ -521,6 +638,21 @@ const styles = StyleSheet.create({
   avatarImage: {
     width: '100%',
     height: '100%',
+  },
+  avatarFallback: {
+    width: '100%',
+    height: '100%',
+    backgroundColor: 'rgba(0, 126, 62, 0.07)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  avatarFallbackText: {
+    fontFamily: BRICOLAGE_BOLD_FONT,
+    fontWeight: BRICOLAGE_BOLD_WEIGHT,
+    fontSize: 14,
+    lineHeight: 14,
+    color: GREEN,
+    includeFontPadding: false,
   },
 
   chatInfoCol: {
@@ -581,9 +713,10 @@ const styles = StyleSheet.create({
     includeFontPadding: false,
   },
   unreadBadge: {
-    width: 18,
+    minWidth: 18,
     height: 18,
     borderRadius: 9,
+    paddingHorizontal: 5,
     backgroundColor: GREEN,
     alignItems: 'center',
     justifyContent: 'center',

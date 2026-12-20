@@ -1,6 +1,6 @@
-import React, { useState, useEffect } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
-  Image,
+  ActivityIndicator,
   Modal,
   Platform,
   Pressable,
@@ -8,6 +8,7 @@ import {
   StatusBar,
   StyleSheet,
   Text,
+  TextInput,
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -30,6 +31,24 @@ import {
   HelpCircle,
   CalendarClock,
 } from 'lucide-react-native';
+import {
+  getBidErrorMessage,
+  getBidStatusChip,
+  getDeadlineInfo,
+  getOpportunityDetail,
+  replyToInfoRequest,
+  saveOpportunity,
+  unsaveOpportunity,
+  withdrawBid,
+  type VendorBid,
+  type VendorInfoRequest,
+  type VendorOpportunityDetail,
+} from '../../../../api/bids';
+import { SOLUTION_TYPE_LABELS } from '../../../../api/requirements';
+import { useVendorStatus } from '../../../../hooks/useVendorStatus';
+import AuthImage from '../../../components/common/AuthImage';
+import StatusBanner from '../../../components/common/StatusBanner';
+import { formatINR } from '../../../../utils/format';
 
 const GREEN = '#007E3E';
 const GREEN_LIGHT = '#E8F5E9';
@@ -63,24 +82,26 @@ const BRICOLAGE_EXTRABOLD_WEIGHT = Platform.select<'800' | undefined>({
 const TEXT_DARK = '#3E3E3E';
 const TEXT_MUTED = '#787A76';
 
-// High quality solar project images matching reference
-const SOLAR_IMAGES = [
-  'https://images.unsplash.com/photo-1509391365360-2e959784a276?w=400&auto=format&fit=crop&q=80',
-  'https://images.unsplash.com/photo-1613665813446-82a78c468a1d?w=400&q=80',
-];
-
-const USER_AVATAR = 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=200&auto=format&fit=crop&q=80';
-
 export type ReviewOpportunityProps = {
   opportunity?: {
     id?: string;
+    requirementId?: string;
+    bidId?: string | null;
+    code?: string | null;
+    projectCode?: string | null;
     title?: string;
     subtitle?: string;
     type?: 'new_request' | 'pending' | 'won' | 'lost';
     pendingStatus?: 'approval_pending' | 'approved';
+    bidStatus?: string;
+    rejectionReason?: string | null;
     category?: 'new_jobs' | 'amc';
     location?: string;
     locationRegion?: string;
+    city?: string;
+    state?: string;
+    capacityKw?: number | null;
+    solutionTypes?: string[];
     systemCapacity?: string;
     systemDescription?: string;
     postedBy?: string;
@@ -91,14 +112,18 @@ export type ReviewOpportunityProps = {
     fullPayment?: string;
     totalVisits?: string | number;
     coverage?: string;
+    saved?: boolean;
+    biddingDeadline?: string | null;
+    existingBid?: VendorBid | null;
   };
   onBack?: () => void;
   onAskQuestion?: () => void;
-  onSubmitBid?: () => void;
+  onSubmitBid?: (opportunity?: any) => void;
   onOptionsPress?: () => void;
   onReportProject?: () => void;
-  onEditBid?: () => void;
+  onEditBid?: (opportunity?: any) => void;
   onDeleteBid?: () => void;
+  onViewProject?: (projectCode: string, opportunity?: any) => void;
   onNeedHelp?: () => void;
 };
 
@@ -111,49 +136,232 @@ export default function ReviewOpportunityScreen({
   onReportProject,
   onEditBid,
   onDeleteBid,
+  onViewProject,
   onNeedHelp,
 }: ReviewOpportunityProps) {
   const insets = useSafeAreaInsets();
-  const [saved, setSaved] = useState(true);
+  const vendorStatus = useVendorStatus();
+  const requirementId = opportunity?.requirementId || opportunity?.id || '';
+
+  const [detail, setDetail] = useState<VendorOpportunityDetail | null>(null);
+  const [loadingDetail, setLoadingDetail] = useState<boolean>(false);
+  const [detailError, setDetailError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [saved, setSaved] = useState<boolean>(Boolean(opportunity?.saved));
+  const [savingToggle, setSavingToggle] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
-  const [status, setStatus] = useState<'approval_pending' | 'approved'>(
-    opportunity?.pendingStatus === 'approved' ? 'approved' : 'approval_pending'
+  const [withdrawing, setWithdrawing] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [infoRequests, setInfoRequests] = useState<VendorInfoRequest[]>(
+    () => opportunity?.existingBid?.infoRequests ?? [],
   );
+  const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
+  const [replyingId, setReplyingId] = useState<string | null>(null);
+
+  const fetchDetail = useCallback(async () => {
+    if (!requirementId || !vendorStatus.canAccessOpportunities) return;
+    setLoadingDetail(true);
+    setDetailError(null);
+    try {
+      const res = await getOpportunityDetail(requirementId);
+      setDetail(res);
+      setSaved(res.saved);
+      if (res.infoRequests.length > 0) {
+        setInfoRequests(res.infoRequests);
+      } else if (res.myBid?.infoRequests?.length) {
+        setInfoRequests(res.myBid.infoRequests);
+      }
+    } catch (err) {
+      setDetailError(getBidErrorMessage(err));
+    } finally {
+      setLoadingDetail(false);
+    }
+  }, [requirementId, vendorStatus.canAccessOpportunities]);
 
   useEffect(() => {
-    setStatus(opportunity?.pendingStatus === 'approved' ? 'approved' : 'approval_pending');
-  }, [opportunity?.pendingStatus]);
+    fetchDetail();
+  }, [fetchDetail]);
 
-  const title = 'Review Opportunity';
-  const subtitle = 'Rooftop Solar • Chandigarh';
-  const location = opportunity?.location || 'Cape Town, Western Cape';
-  const locationRegion = opportunity?.locationRegion || 'Atlantic Seaboard Region';
-  const systemCapacity = opportunity?.systemCapacity || '3 kWp System Capacity';
-  const systemDescription = opportunity?.systemDescription || 'Suitable for medium-sized homes';
-  const postedBy = opportunity?.postedBy || 'A*****h';
-  const memberSince = opportunity?.memberSince || 'Member Since 2018';
-  const additionalNotes =
-    opportunity?.additionalNotes ||
-    'Ut vel tincidunt lorem. Duis urna lacus, pharetra sed interdum nec, volutpat condimentum felis. Ut justo ipsum, sodales a dictum id, faucibus nec quam.';
+  useEffect(() => {
+    const timer = setInterval(() => setNowMs(Date.now()), 30000);
+    return () => clearInterval(timer);
+  }, []);
 
-  const isLost = opportunity?.type === 'lost';
-  const isWon = opportunity?.type === 'won';
-  const isPendingView = opportunity?.type !== 'new_request';
-  const isApproved = (status === 'approved' || isWon) && !isLost;
+  const existingBid = detail?.myBid ?? opportunity?.existingBid ?? null;
+  const activeBidId = existingBid?.id || opportunity?.bidId || detail?.existingBidId || null;
+  const hasExistingBid = Boolean(activeBidId);
+
+  const effectiveDeadline =
+    detail?.biddingDeadline ??
+    existingBid?.biddingDeadline ??
+    opportunity?.biddingDeadline ??
+    null;
+  const deadlineInfo = getDeadlineInfo(effectiveDeadline, nowMs);
+  const bidDisabled =
+    (!vendorStatus.loading && !vendorStatus.canBid) || deadlineInfo.isExpired;
+
+  const effectiveBidStatus =
+    existingBid?.status ??
+    (opportunity?.bidStatus as VendorBid['status'] | undefined) ??
+    (opportunity?.type === 'won'
+      ? 'won'
+      : opportunity?.type === 'lost'
+        ? 'lost'
+        : opportunity?.pendingStatus === 'approved'
+          ? 'live'
+          : hasExistingBid
+            ? 'pending_verification'
+            : undefined);
+
+  const statusChip = effectiveBidStatus
+    ? getBidStatusChip(effectiveBidStatus)
+    : null;
+  const rejectionReason =
+    existingBid?.rejectionReason ?? opportunity?.rejectionReason ?? null;
+
+  const isLost = effectiveBidStatus === 'lost' || opportunity?.type === 'lost';
+  const isWon = effectiveBidStatus === 'won' || opportunity?.type === 'won';
+  const isWithdrawn = effectiveBidStatus === 'withdrawn';
+  const isPendingView =
+    hasExistingBid ||
+    (opportunity?.type !== undefined && opportunity?.type !== 'new_request');
+
   const isAMC =
+    detail?.category === 'amc' ||
+    existingBid?.category === 'amc' ||
     opportunity?.category === 'amc' ||
-    opportunity?.id?.startsWith('amc-') ||
     (opportunity?.subtitle?.includes('12 Months') ?? false);
 
+  const city = detail?.city || opportunity?.city || '';
+  const state = detail?.state || opportunity?.state || '';
+  const location =
+    city && state
+      ? `${city}, ${state}`
+      : opportunity?.location || city || state || 'Location available on detail';
+  const locationRegion =
+    detail?.area || detail?.pincode
+      ? [detail.area, detail.pincode].filter(Boolean).join(' • ')
+      : opportunity?.locationRegion || 'Service Region';
+
+  const capacityKw = detail?.capacityKw ?? opportunity?.capacityKw ?? null;
+  const systemCapacity =
+    capacityKw && capacityKw > 0
+      ? `${capacityKw} kWp System Capacity`
+      : opportunity?.systemCapacity || 'Capacity to be assessed';
+  const systemDescription = detail?.propertyType
+    ? `${detail.propertyType.charAt(0).toUpperCase() + detail.propertyType.slice(1)} setup`
+    : opportunity?.systemDescription || 'Solar installation';
+
+  const solutionLabels = (
+    detail?.solutionTypes ??
+    opportunity?.solutionTypes ??
+    []
+  )
+    .map(st => SOLUTION_TYPE_LABELS[st] || st)
+    .join(', ');
+
+  // Never render customer phone or email
+  const postedBy = detail?.postedByLabel || opportunity?.postedBy || 'Verified Customer';
+  const memberSince = detail?.memberSince || opportunity?.memberSince || '';
+  const additionalNotes =
+    detail?.notes ||
+    opportunity?.additionalNotes ||
+    'No additional notes provided.';
+
+  const subtitle =
+    detail?.subtitle ||
+    opportunity?.subtitle ||
+    [solutionLabels || 'Solar', city].filter(Boolean).join(' • ');
+
+  const projectFiles = detail?.files ?? [];
+  const projectCode =
+    existingBid?.projectCode || detail?.projectCode || opportunity?.projectCode || null;
+
   const amcMonthlyPayment =
+    existingBid?.monthlyPayment ||
     opportunity?.monthlyPayment ||
     (opportunity?.yourBid && !opportunity.yourBid.includes('mo')
       ? `${opportunity.yourBid}/mo`
-      : opportunity?.yourBid || '₹2,000/mo');
-  const amcFullPayment = opportunity?.fullPayment || '₹24,000';
-  const amcTotalVisits = opportunity?.totalVisits || '7';
-  const amcCoverage = opportunity?.coverage || 'AC, Deep Cleaning, Filters';
+      : opportunity?.yourBid || '—');
+  const amcFullPayment = existingBid?.fullPayment || opportunity?.fullPayment || '—';
+  const amcTotalVisits = existingBid?.totalVisits ?? opportunity?.totalVisits ?? '—';
+  const amcCoverage = existingBid?.coverage || opportunity?.coverage || '—';
+
+  const bidPriceDisplay = existingBid?.totalPrice
+    ? formatINR(existingBid.totalPrice)
+    : opportunity?.yourBid || '—';
+  const subsidyDisplay = existingBid?.subsidyEstimate
+    ? `~${formatINR(existingBid.subsidyEstimate)} subsidy est.`
+    : null;
+
+  const handleToggleSave = async () => {
+    if (!requirementId || savingToggle) return;
+    const next = !saved;
+    setSavingToggle(true);
+    setActionError(null);
+    setSaved(next);
+    try {
+      if (next) {
+        await saveOpportunity(requirementId);
+      } else {
+        await unsaveOpportunity(requirementId);
+      }
+    } catch (err) {
+      setSaved(!next);
+      setActionError(getBidErrorMessage(err));
+    } finally {
+      setSavingToggle(false);
+    }
+  };
+
+  const handleWithdrawBid = async () => {
+    if (!activeBidId || withdrawing) return;
+    setWithdrawing(true);
+    setActionError(null);
+    try {
+      await withdrawBid(activeBidId);
+      setDeleteModalOpen(false);
+      onDeleteBid?.();
+    } catch (err) {
+      setDeleteModalOpen(false);
+      setActionError(getBidErrorMessage(err));
+    } finally {
+      setWithdrawing(false);
+    }
+  };
+
+  const handleReplyInfoRequest = async (reqId: string) => {
+    const text = (replyDrafts[reqId] ?? '').trim();
+    if (!text || replyingId) return;
+    setReplyingId(reqId);
+    setActionError(null);
+    try {
+      const updated = await replyToInfoRequest(reqId, text);
+      setInfoRequests(prev =>
+        prev.map(ir =>
+          ir.id === reqId
+            ? { ...ir, reply: updated.reply || text, status: 'replied', repliedAt: updated.repliedAt }
+            : ir,
+        ),
+      );
+      setReplyDrafts(prev => ({ ...prev, [reqId]: '' }));
+    } catch (err) {
+      setActionError(getBidErrorMessage(err));
+    } finally {
+      setReplyingId(null);
+    }
+  };
+
+  const mergedForAction = {
+    ...opportunity,
+    ...(detail ?? {}),
+    id: requirementId || opportunity?.id,
+    requirementId: requirementId || opportunity?.requirementId,
+    bidId: activeBidId,
+    existingBid,
+    biddingDeadline: effectiveDeadline,
+  };
 
   return (
     <View style={styles.root}>
@@ -178,7 +386,7 @@ export default function ReviewOpportunityScreen({
             {isAMC ? 'Review AMC Opportunity' : 'Review Opportunity'}
           </Text>
           <Text style={styles.headerSubtitle} numberOfLines={1}>
-            Rooftop Solar • Chandigarh
+            {subtitle}
           </Text>
         </View>
 
@@ -214,42 +422,101 @@ export default function ReviewOpportunityScreen({
         ]}
         showsVerticalScrollIndicator={false}
       >
+        {!vendorStatus.loading && !vendorStatus.canBid && vendorStatus.bannerMessage ? (
+          <StatusBanner
+            message={vendorStatus.bannerMessage}
+            variant={vendorStatus.bannerVariant}
+            style={{ marginBottom: 12 }}
+          />
+        ) : null}
+
+        {detailError ? (
+          <StatusBanner
+            message={detailError}
+            variant="error"
+            onRetry={fetchDetail}
+            style={{ marginBottom: 12 }}
+          />
+        ) : null}
+
+        {actionError ? (
+          <StatusBanner
+            message={actionError}
+            variant="error"
+            onDismiss={() => setActionError(null)}
+            style={{ marginBottom: 12 }}
+          />
+        ) : null}
+
+        {loadingDetail && !detail ? (
+          <View style={{ paddingVertical: 24, alignItems: 'center' }}>
+            <ActivityIndicator size="small" color={GREEN} />
+          </View>
+        ) : null}
+
+        {deadlineInfo.hasDeadline ? (
+          <View
+            style={[
+              styles.deadlineCard,
+              deadlineInfo.isExpired && styles.deadlineCardExpired,
+            ]}
+          >
+            <Clock
+              size={16}
+              color={deadlineInfo.isExpired ? '#B91C1C' : GREEN}
+              strokeWidth={2.2}
+            />
+            <Text
+              style={[
+                styles.deadlineText,
+                deadlineInfo.isExpired && styles.deadlineTextExpired,
+              ]}
+            >
+              {deadlineInfo.isExpired
+                ? 'Bidding deadline passed — Submit and Edit are disabled'
+                : `Bidding closes in ${deadlineInfo.label}`}
+            </Text>
+          </View>
+        ) : null}
+
         {isAMC ? (
           /* AMC Review Mode (Pending & New Request) */
           <>
-            {/* If pending/won/lost, show AMC BIDDING DETAILS card! (media_1795686466619_62005310.png) */}
             {isPendingView && (
               <View style={styles.amcBiddingCard}>
                 <View style={styles.cardHeaderRow}>
                   <Text style={styles.sectionLabel}>BIDDING DETAILS</Text>
-                  {isLost ? (
-                    <View style={styles.bidLostBadge}>
-                      <Text style={styles.bidLostText}>BID LOST</Text>
+                  {statusChip ? (
+                    <View
+                      style={[
+                        styles.statusChipPill,
+                        { backgroundColor: statusChip.backgroundColor },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.statusChipPillText,
+                          { color: statusChip.color },
+                        ]}
+                      >
+                        {statusChip.label}
+                      </Text>
                     </View>
-                  ) : isWon ? (
-                    <View style={styles.wonBadge}>
-                      <Text style={styles.wonText}>BID WON</Text>
-                    </View>
-                  ) : isApproved ? (
-                    <View style={styles.approvedBadge}>
-                      <Text style={styles.approvedText}>APPROVED</Text>
-                    </View>
-                  ) : (
-                    <View style={styles.approvalPendingBadge}>
-                      <Text style={styles.approvalPendingText}>APPROVAL PENDING</Text>
-                    </View>
-                  )}
+                  ) : null}
                 </View>
 
-                {/* Price & Level 1 Row */}
+                {effectiveBidStatus === 'rejected' && rejectionReason ? (
+                  <StatusBanner
+                    message={`Rejection reason: ${rejectionReason}`}
+                    variant="error"
+                  />
+                ) : null}
+
+                {/* Price & Level Row */}
                 <View style={styles.priceRow}>
                   <Text style={styles.amcBidPriceText}>
                     {amcMonthlyPayment}
                   </Text>
-                  <View style={styles.levelBadge}>
-                    <Trophy size={13} color="#F7B53A" />
-                    <Text style={styles.levelBadgeText}>LEVEL 1</Text>
-                  </View>
                 </View>
 
                 {/* AMC Chips Rows */}
@@ -261,7 +528,7 @@ export default function ReviewOpportunityScreen({
                     </View>
                     <View style={styles.specChip}>
                       <Text style={styles.specChipLabel}>Total Visit per Year: </Text>
-                      <Text style={styles.specChipValue}>{amcTotalVisits}</Text>
+                      <Text style={styles.specChipValue}>{String(amcTotalVisits)}</Text>
                     </View>
                   </View>
                   <View style={styles.chipsRow}>
@@ -274,20 +541,24 @@ export default function ReviewOpportunityScreen({
               </View>
             )}
 
-            {/* 1. POSTED BY */}
+            {/* 1. POSTED BY (never customer phone or email) */}
             <View style={styles.reviewCard}>
               <Text style={styles.sectionLabel}>POSTED BY</Text>
               <View style={styles.postedByRow}>
-                <Image source={{ uri: USER_AVATAR }} style={styles.posterAvatar} />
+                <View style={styles.posterMonogram}>
+                  <Text style={styles.posterMonogramText}>
+                    {postedBy.charAt(0).toUpperCase()}
+                  </Text>
+                </View>
                 <View style={styles.posterInfo}>
                   <Text style={styles.posterName}>{postedBy}</Text>
-                  <Text style={styles.posterSub}>{memberSince}</Text>
+                  {memberSince ? <Text style={styles.posterSub}>{memberSince}</Text> : null}
                 </View>
                 {!isPendingView && (
                   <Pressable
                     accessibilityRole="button"
                     accessibilityLabel="Save opportunity"
-                    onPress={() => setSaved(!saved)}
+                    onPress={handleToggleSave}
                     style={styles.saveBadgeBtn}
                   >
                     <Bookmark
@@ -309,23 +580,47 @@ export default function ReviewOpportunityScreen({
                   <CalendarClock size={18} color={GREEN} strokeWidth={2.2} />
                 </View>
                 <View style={styles.valueTextCol}>
-                  <Text style={styles.valueTitle}>12 Months</Text>
-                  <Text style={styles.valueSub}>Atlantic Seaboard Region</Text>
+                  <Text style={styles.valueTitle}>
+                    {detail?.contractDurationMonths || 12} Months
+                  </Text>
+                  <Text style={styles.valueSub}>{locationRegion}</Text>
                 </View>
               </View>
             </View>
 
-            {/* 3. DOCUMENTS */}
+            {/* 3. DOCUMENTS (Photos only, never bills) */}
             <View style={styles.step3Card}>
               <Text style={styles.sectionLabel}>DOCUMENTS</Text>
-              <View style={styles.docImagesRow}>
-                <Image source={{ uri: SOLAR_IMAGES[0] }} style={styles.docImage} />
-                <Image source={{ uri: SOLAR_IMAGES[1] }} style={styles.docImage} />
-                <View style={styles.docMoreCard}>
-                  <FileText size={20} color={GREEN} strokeWidth={2.2} />
-                  <Text style={styles.docMoreText}>+4 More</Text>
+              {projectFiles.length > 0 ? (
+                <View style={styles.docImagesRow}>
+                  {projectFiles.slice(0, 2).map((f) =>
+                    f.category === 'photo' && f.url ? (
+                      <AuthImage
+                        key={f.id}
+                        source={{ uri: f.url }}
+                        style={styles.docImage}
+                      />
+                    ) : (
+                      <View key={f.id} style={styles.docMoreCard}>
+                        <FileText size={20} color={GREEN} strokeWidth={2.2} />
+                        <Text style={styles.docMoreText} numberOfLines={1}>
+                          {f.name}
+                        </Text>
+                      </View>
+                    ),
+                  )}
+                  {projectFiles.length > 2 ? (
+                    <View style={styles.docMoreCard}>
+                      <FileText size={20} color={GREEN} strokeWidth={2.2} />
+                      <Text style={styles.docMoreText}>
+                        +{projectFiles.length - 2} More
+                      </Text>
+                    </View>
+                  ) : null}
                 </View>
-              </View>
+              ) : (
+                <Text style={styles.notesDescription}>No site photos attached.</Text>
+              )}
               <View style={styles.itemDivider} />
               <View style={styles.notesRow}>
                 <View style={styles.iconBox}>
@@ -377,8 +672,8 @@ export default function ReviewOpportunityScreen({
                   <LayoutGrid size={18} color={GREEN} strokeWidth={2.2} />
                 </View>
                 <View style={styles.valueTextCol}>
-                  <Text style={styles.valueTitle}>Solar Panels</Text>
-                  <Text style={styles.valueSub}>Generate clean electricity from sunlight</Text>
+                  <Text style={styles.valueTitle}>{solutionLabels || 'Solar Panels'}</Text>
+                  <Text style={styles.valueSub}>System requirement</Text>
                 </View>
               </View>
               <View style={styles.itemDivider} />
@@ -387,78 +682,100 @@ export default function ReviewOpportunityScreen({
                   <Home size={18} color={GREEN} strokeWidth={2.2} />
                 </View>
                 <View style={styles.valueTextCol}>
-                  <Text style={styles.valueTitle}>Residential Property</Text>
-                  <Text style={styles.valueSub}>Single family household setup</Text>
+                  <Text style={styles.valueTitle}>{systemDescription}</Text>
+                  <Text style={styles.valueSub}>Property category</Text>
                 </View>
               </View>
             </View>
           </>
         ) : isPendingView ? (
           <>
-            {/* CARD 1: BIDDING DETAILS (width: 342, minHeight: 258, padding: 18) */}
+            {/* CARD 1: BIDDING DETAILS */}
             <View style={styles.biddingDetailsCard}>
               <View style={styles.cardHeaderRow}>
                 <Text style={styles.sectionLabel}>BIDDING DETAILS</Text>
-                {isLost ? (
-                  <View style={styles.bidLostBadge}>
-                    <Text style={styles.bidLostText}>BID LOST</Text>
+                {statusChip ? (
+                  <View
+                    style={[
+                      styles.statusChipPill,
+                      { backgroundColor: statusChip.backgroundColor },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.statusChipPillText,
+                        { color: statusChip.color },
+                      ]}
+                    >
+                      {statusChip.label}
+                    </Text>
                   </View>
-                ) : isWon ? (
-                  <View style={styles.wonBadge}>
-                    <Text style={styles.wonText}>BID WON</Text>
-                  </View>
-                ) : isApproved ? (
-                  <View style={styles.approvedBadge}>
-                    <Text style={styles.approvedText}>APPROVED</Text>
-                  </View>
-                ) : (
-                  <View style={styles.approvalPendingBadge}>
-                    <Text style={styles.approvalPendingText}>APPROVAL PENDING</Text>
-                  </View>
-                )}
+                ) : null}
               </View>
 
-              {/* Price & Level 1 Row */}
+              {effectiveBidStatus === 'rejected' && rejectionReason ? (
+                <StatusBanner
+                  message={`Rejection reason: ${rejectionReason}`}
+                  variant="error"
+                />
+              ) : null}
+
+              {/* Price Row */}
               <View style={styles.priceRow}>
-                <Text style={styles.bidPriceText}>
-                  ₹2.72 L
-                </Text>
-                <View style={styles.levelBadge}>
-                  <Trophy size={13} color="#F7B53A" />
-                  <Text style={styles.levelBadgeText}>LEVEL 1</Text>
-                </View>
+                <Text style={styles.bidPriceText}>{bidPriceDisplay}</Text>
+                {projectCode ? (
+                  <View style={styles.levelBadge}>
+                    <Trophy size={13} color="#F7B53A" />
+                    <Text style={styles.levelBadgeText}>{projectCode}</Text>
+                  </View>
+                ) : null}
               </View>
 
               {/* Subsidy text */}
-              <Text style={styles.subsidyText}>~₹78k subsidy est.</Text>
+              {subsidyDisplay ? (
+                <Text style={styles.subsidyText}>{subsidyDisplay}</Text>
+              ) : null}
 
               {/* Hardware Spec Chips */}
               <View style={styles.chipsContainer}>
                 <View style={styles.chipsRow}>
-                  <View style={styles.specChip}>
-                    <Text style={styles.specChipLabel}>Panel: </Text>
-                    <Text style={styles.specChipValue}>Adani 545W</Text>
-                  </View>
-                  <View style={styles.specChip}>
-                    <Text style={styles.specChipLabel}>Inverter: </Text>
-                    <Text style={styles.specChipValue}>Growatt</Text>
-                  </View>
+                  {existingBid?.panelBrand ? (
+                    <View style={styles.specChip}>
+                      <Text style={styles.specChipLabel}>Panel: </Text>
+                      <Text style={styles.specChipValue}>{existingBid.panelBrand}</Text>
+                    </View>
+                  ) : null}
+                  {existingBid?.inverterBrand ? (
+                    <View style={styles.specChip}>
+                      <Text style={styles.specChipLabel}>Inverter: </Text>
+                      <Text style={styles.specChipValue}>{existingBid.inverterBrand}</Text>
+                    </View>
+                  ) : null}
                 </View>
                 <View style={styles.chipsRow}>
-                  <View style={styles.specChip}>
-                    <Text style={styles.specChipLabel}>Cable: </Text>
-                    <Text style={styles.specChipValue}>Polycab</Text>
-                  </View>
+                  {existingBid?.cableBrand ? (
+                    <View style={styles.specChip}>
+                      <Text style={styles.specChipLabel}>Cable: </Text>
+                      <Text style={styles.specChipValue}>{existingBid.cableBrand}</Text>
+                    </View>
+                  ) : null}
+                  {existingBid?.batteryBrand ? (
+                    <View style={styles.specChip}>
+                      <Text style={styles.specChipLabel}>Battery: </Text>
+                      <Text style={styles.specChipValue}>{existingBid.batteryBrand}</Text>
+                    </View>
+                  ) : null}
                 </View>
               </View>
 
-              {/* EMI Banner */}
-              <View style={styles.emiBanner}>
-                <View style={styles.emiCircle}>
-                  <View style={styles.emiInnerDot} />
+              {existingBid?.financingAssist ? (
+                <View style={styles.emiBanner}>
+                  <View style={styles.emiCircle}>
+                    <View style={styles.emiInnerDot} />
+                  </View>
+                  <Text style={styles.emiBannerText}>EMI / Financing Assistance Available</Text>
                 </View>
-                <Text style={styles.emiBannerText}>EMI Payment Available</Text>
-              </View>
+              ) : null}
             </View>
 
             {/* CARD 2: MORE BIDDING DETAILS */}
@@ -467,11 +784,21 @@ export default function ReviewOpportunityScreen({
               <View style={styles.twoColBiddingRow}>
                 <View style={styles.biddingCol}>
                   <ShieldCheck size={20} color={GREEN} strokeWidth={2.2} />
-                  <Text style={styles.biddingColText}>25yr warranty</Text>
+                  <Text style={styles.biddingColText}>
+                    {existingBid?.warrantyYears
+                      ? `${existingBid.warrantyYears}yr warranty`
+                      : 'Warranty included'}
+                  </Text>
                 </View>
                 <View style={styles.biddingCol}>
                   <Clock size={20} color={GREEN} strokeWidth={2.2} />
-                  <Text style={styles.biddingColText}>3 week install</Text>
+                  <Text style={styles.biddingColText}>
+                    {existingBid?.installWeeks
+                      ? `${existingBid.installWeeks} week install`
+                      : existingBid?.installTimelineDays
+                        ? `${existingBid.installTimelineDays} days install`
+                        : 'Timeline provided'}
+                  </Text>
                 </View>
               </View>
             </View>
@@ -480,10 +807,14 @@ export default function ReviewOpportunityScreen({
             <View style={styles.reviewCard}>
               <Text style={styles.sectionLabel}>POSTED BY</Text>
               <View style={styles.postedByRow}>
-                <Image source={{ uri: USER_AVATAR }} style={styles.posterAvatar} />
+                <View style={styles.posterMonogram}>
+                  <Text style={styles.posterMonogramText}>
+                    {postedBy.charAt(0).toUpperCase()}
+                  </Text>
+                </View>
                 <View style={styles.posterInfo}>
                   <Text style={styles.posterName}>{postedBy}</Text>
-                  <Text style={styles.posterSub}>{memberSince}</Text>
+                  {memberSince ? <Text style={styles.posterSub}>{memberSince}</Text> : null}
                 </View>
               </View>
             </View>
@@ -491,14 +822,36 @@ export default function ReviewOpportunityScreen({
             {/* CARD 4: DOCUMENTS */}
             <View style={styles.step3Card}>
               <Text style={styles.sectionLabel}>DOCUMENTS</Text>
-              <View style={styles.docImagesRow}>
-                <Image source={{ uri: SOLAR_IMAGES[0] }} style={styles.docImage} />
-                <Image source={{ uri: SOLAR_IMAGES[1] }} style={styles.docImage} />
-                <View style={styles.docMoreCard}>
-                  <FileText size={20} color={GREEN} strokeWidth={2.2} />
-                  <Text style={styles.docMoreText}>+4 More</Text>
+              {projectFiles.length > 0 ? (
+                <View style={styles.docImagesRow}>
+                  {projectFiles.slice(0, 2).map((f) =>
+                    f.category === 'photo' && f.url ? (
+                      <AuthImage
+                        key={f.id}
+                        source={{ uri: f.url }}
+                        style={styles.docImage}
+                      />
+                    ) : (
+                      <View key={f.id} style={styles.docMoreCard}>
+                        <FileText size={20} color={GREEN} strokeWidth={2.2} />
+                        <Text style={styles.docMoreText} numberOfLines={1}>
+                          {f.name}
+                        </Text>
+                      </View>
+                    ),
+                  )}
+                  {projectFiles.length > 2 ? (
+                    <View style={styles.docMoreCard}>
+                      <FileText size={20} color={GREEN} strokeWidth={2.2} />
+                      <Text style={styles.docMoreText}>
+                        +{projectFiles.length - 2} More
+                      </Text>
+                    </View>
+                  ) : null}
                 </View>
-              </View>
+              ) : (
+                <Text style={styles.notesDescription}>No site photos attached.</Text>
+              )}
               <View style={styles.itemDivider} />
               <View style={styles.notesRow}>
                 <View style={styles.iconBox}>
@@ -514,7 +867,6 @@ export default function ReviewOpportunityScreen({
             {/* SECTION 5: MORE INFORMATION */}
             <Text style={styles.moreInfoSectionTitle}>MORE INFORMATION</Text>
 
-            {/* LOCATION CARD */}
             <View style={styles.reviewCard}>
               <Text style={styles.sectionLabel}>LOCATION</Text>
               <View style={styles.valueRow}>
@@ -528,7 +880,6 @@ export default function ReviewOpportunityScreen({
               </View>
             </View>
 
-            {/* SYSTEM SIZE CARD */}
             <View style={styles.reviewCard}>
               <Text style={styles.sectionLabel}>SYSTEM SIZE</Text>
               <View style={styles.valueRow}>
@@ -542,7 +893,6 @@ export default function ReviewOpportunityScreen({
               </View>
             </View>
 
-            {/* SPECIFICATIONS CARD */}
             <View style={styles.reviewCard}>
               <Text style={styles.sectionLabel}>SPECIFICATIONS</Text>
               <View style={styles.valueRow}>
@@ -550,8 +900,8 @@ export default function ReviewOpportunityScreen({
                   <LayoutGrid size={18} color={GREEN} strokeWidth={2.2} />
                 </View>
                 <View style={styles.valueTextCol}>
-                  <Text style={styles.valueTitle}>Solar Panels</Text>
-                  <Text style={styles.valueSub}>Generate clean electricity from sunlight</Text>
+                  <Text style={styles.valueTitle}>{solutionLabels || 'Solar Panels'}</Text>
+                  <Text style={styles.valueSub}>System requirement</Text>
                 </View>
               </View>
               <View style={styles.itemDivider} />
@@ -560,8 +910,8 @@ export default function ReviewOpportunityScreen({
                   <Home size={18} color={GREEN} strokeWidth={2.2} />
                 </View>
                 <View style={styles.valueTextCol}>
-                  <Text style={styles.valueTitle}>Residential Property</Text>
-                  <Text style={styles.valueSub}>Single family household setup</Text>
+                  <Text style={styles.valueTitle}>{systemDescription}</Text>
+                  <Text style={styles.valueSub}>Property category</Text>
                 </View>
               </View>
             </View>
@@ -569,19 +919,23 @@ export default function ReviewOpportunityScreen({
         ) : (
           /* Normal New Opportunity Review Mode */
           <>
-            {/* POSTED BY */}
+            {/* POSTED BY (never customer phone or email) */}
             <View style={styles.reviewCard}>
               <Text style={styles.sectionLabel}>POSTED BY</Text>
               <View style={styles.postedByRow}>
-                <Image source={{ uri: USER_AVATAR }} style={styles.posterAvatar} />
+                <View style={styles.posterMonogram}>
+                  <Text style={styles.posterMonogramText}>
+                    {postedBy.charAt(0).toUpperCase()}
+                  </Text>
+                </View>
                 <View style={styles.posterInfo}>
                   <Text style={styles.posterName}>{postedBy}</Text>
-                  <Text style={styles.posterSub}>{memberSince}</Text>
+                  {memberSince ? <Text style={styles.posterSub}>{memberSince}</Text> : null}
                 </View>
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel="Save opportunity"
-                  onPress={() => setSaved(!saved)}
+                  onPress={handleToggleSave}
                   style={styles.saveBadgeBtn}
                 >
                   <Bookmark
@@ -630,8 +984,8 @@ export default function ReviewOpportunityScreen({
                   <LayoutGrid size={18} color={GREEN} strokeWidth={2.2} />
                 </View>
                 <View style={styles.valueTextCol}>
-                  <Text style={styles.valueTitle}>Solar Panels</Text>
-                  <Text style={styles.valueSub}>Generate clean electricity from sunlight</Text>
+                  <Text style={styles.valueTitle}>{solutionLabels || 'Solar Panels'}</Text>
+                  <Text style={styles.valueSub}>System requirement</Text>
                 </View>
               </View>
               <View style={styles.itemDivider} />
@@ -640,23 +994,45 @@ export default function ReviewOpportunityScreen({
                   <Home size={18} color={GREEN} strokeWidth={2.2} />
                 </View>
                 <View style={styles.valueTextCol}>
-                  <Text style={styles.valueTitle}>Residential Property</Text>
-                  <Text style={styles.valueSub}>Single family household setup</Text>
+                  <Text style={styles.valueTitle}>{systemDescription}</Text>
+                  <Text style={styles.valueSub}>Property category</Text>
                 </View>
               </View>
             </View>
 
-            {/* DOCUMENTS */}
+            {/* DOCUMENTS (never electricity bills) */}
             <View style={styles.step3Card}>
               <Text style={styles.sectionLabel}>DOCUMENTS</Text>
-              <View style={styles.docImagesRow}>
-                <Image source={{ uri: SOLAR_IMAGES[0] }} style={styles.docImage} />
-                <Image source={{ uri: SOLAR_IMAGES[1] }} style={styles.docImage} />
-                <View style={styles.docMoreCard}>
-                  <FileText size={20} color={GREEN} strokeWidth={2.2} />
-                  <Text style={styles.docMoreText}>+4 More</Text>
+              {projectFiles.length > 0 ? (
+                <View style={styles.docImagesRow}>
+                  {projectFiles.slice(0, 2).map((f) =>
+                    f.category === 'photo' && f.url ? (
+                      <AuthImage
+                        key={f.id}
+                        source={{ uri: f.url }}
+                        style={styles.docImage}
+                      />
+                    ) : (
+                      <View key={f.id} style={styles.docMoreCard}>
+                        <FileText size={20} color={GREEN} strokeWidth={2.2} />
+                        <Text style={styles.docMoreText} numberOfLines={1}>
+                          {f.name}
+                        </Text>
+                      </View>
+                    ),
+                  )}
+                  {projectFiles.length > 2 ? (
+                    <View style={styles.docMoreCard}>
+                      <FileText size={20} color={GREEN} strokeWidth={2.2} />
+                      <Text style={styles.docMoreText}>
+                        +{projectFiles.length - 2} More
+                      </Text>
+                    </View>
+                  ) : null}
                 </View>
-              </View>
+              ) : (
+                <Text style={styles.notesDescription}>No site photos attached.</Text>
+              )}
               <View style={styles.itemDivider} />
               <View style={styles.notesRow}>
                 <View style={styles.iconBox}>
@@ -670,12 +1046,86 @@ export default function ReviewOpportunityScreen({
             </View>
           </>
         )}
+
+        {/* INFO REQUESTS (Customer Questions -> POST /bids/info-requests/:id/reply) */}
+        {infoRequests.length > 0 ? (
+          <View style={styles.reviewCard}>
+            <Text style={styles.sectionLabel}>CUSTOMER INFO REQUESTS</Text>
+            {infoRequests.map((ir) => {
+              const isSending = replyingId === ir.id;
+              return (
+                <View key={ir.id} style={styles.infoRequestItem}>
+                  <Text style={styles.infoQuestionText}>{ir.question}</Text>
+                  {ir.reply ? (
+                    <View style={styles.infoReplyBox}>
+                      <Text style={styles.infoReplyLabel}>Your Reply:</Text>
+                      <Text style={styles.infoReplyText}>{ir.reply}</Text>
+                    </View>
+                  ) : (
+                    <View style={styles.infoReplyForm}>
+                      <TextInput
+                        value={replyDrafts[ir.id] ?? ''}
+                        onChangeText={(txt) =>
+                          setReplyDrafts(prev => ({ ...prev, [ir.id]: txt }))
+                        }
+                        placeholder="Write your reply to customer..."
+                        placeholderTextColor={TEXT_MUTED}
+                        style={styles.infoReplyInput}
+                        multiline
+                      />
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel="Send Reply"
+                        disabled={isSending || !(replyDrafts[ir.id] ?? '').trim()}
+                        onPress={() => handleReplyInfoRequest(ir.id)}
+                        style={({ pressed }) => [
+                          styles.infoReplyBtn,
+                          (isSending || !(replyDrafts[ir.id] ?? '').trim()) && {
+                            opacity: 0.5,
+                          },
+                          pressed && !isSending && styles.btnPressed,
+                        ]}
+                      >
+                        {isSending ? (
+                          <ActivityIndicator size="small" color="#FFFFFF" />
+                        ) : (
+                          <Text style={styles.infoReplyBtnText}>Send Reply</Text>
+                        )}
+                      </Pressable>
+                    </View>
+                  )}
+                </View>
+              );
+            })}
+          </View>
+        ) : null}
       </ScrollView>
 
       {/* ==================================================================
-          3. BOTTOM FIXED ACTION BUTTONS ROW (Only in new_request mode)
+          3. BOTTOM FIXED ACTION BUTTONS ROW
          ================================================================== */}
-      {!isPendingView && (
+      {isWon && projectCode ? (
+        <View
+          style={[
+            styles.bottomBar,
+            { paddingBottom: Math.max(insets.bottom + 8, 16) },
+          ]}
+        >
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="View Project"
+            onPress={() => onViewProject?.(projectCode, mergedForAction)}
+            style={({ pressed }) => [
+              styles.amcFullSubmitBtn,
+              pressed && styles.btnPressed,
+            ]}
+          >
+            <Text style={styles.amcFullSubmitBtnText}>
+              View Project ({projectCode})
+            </Text>
+          </Pressable>
+        </View>
+      ) : !isPendingView ? (
         <View
           style={[
             styles.bottomBar,
@@ -683,21 +1133,27 @@ export default function ReviewOpportunityScreen({
           ]}
         >
           {isAMC ? (
-            /* Single full-width Submit Bid button for AMC */
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="Submit Bid"
-              onPress={onSubmitBid}
+              accessibilityLabel={hasExistingBid ? 'Edit Bid' : 'Submit Bid'}
+              disabled={bidDisabled}
+              onPress={() =>
+                hasExistingBid
+                  ? onEditBid?.(mergedForAction)
+                  : onSubmitBid?.(mergedForAction)
+              }
               style={({ pressed }) => [
                 styles.amcFullSubmitBtn,
-                pressed && styles.btnPressed,
+                bidDisabled && { opacity: 0.45 },
+                pressed && !bidDisabled && styles.btnPressed,
               ]}
             >
-              <Text style={styles.amcFullSubmitBtnText}>Submit Bid</Text>
+              <Text style={styles.amcFullSubmitBtnText}>
+                {hasExistingBid ? 'Edit Bid' : 'Submit Bid'}
+              </Text>
             </Pressable>
           ) : (
             <>
-              {/* Button 1: Ask a Question */}
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="Ask a Question"
@@ -710,22 +1166,50 @@ export default function ReviewOpportunityScreen({
                 <Text style={styles.askQuestionBtnText}>Ask a Question</Text>
               </Pressable>
 
-              {/* Button 2: Submit Bid */}
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel="Submit Bid"
-                onPress={onSubmitBid}
+                accessibilityLabel={hasExistingBid ? 'Edit Bid' : 'Submit Bid'}
+                disabled={bidDisabled}
+                onPress={() =>
+                  hasExistingBid
+                    ? onEditBid?.(mergedForAction)
+                    : onSubmitBid?.(mergedForAction)
+                }
                 style={({ pressed }) => [
                   styles.submitBidBtn,
-                  pressed && styles.btnPressed,
+                  bidDisabled && { opacity: 0.45 },
+                  pressed && !bidDisabled && styles.btnPressed,
                 ]}
               >
-                <Text style={styles.submitBidBtnText}>Submit Bid</Text>
+                <Text style={styles.submitBidBtnText}>
+                  {hasExistingBid ? 'Edit Bid' : 'Submit Bid'}
+                </Text>
               </Pressable>
             </>
           )}
         </View>
-      )}
+      ) : hasExistingBid && !isLost && !isWon && !isWithdrawn && !deadlineInfo.isExpired ? (
+        <View
+          style={[
+            styles.bottomBar,
+            { paddingBottom: Math.max(insets.bottom + 8, 16) },
+          ]}
+        >
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Edit Bid"
+            disabled={bidDisabled}
+            onPress={() => onEditBid?.(mergedForAction)}
+            style={({ pressed }) => [
+              styles.amcFullSubmitBtn,
+              bidDisabled && { opacity: 0.45 },
+              pressed && !bidDisabled && styles.btnPressed,
+            ]}
+          >
+            <Text style={styles.amcFullSubmitBtnText}>Edit Bid</Text>
+          </Pressable>
+        </View>
+      ) : null}
 
       {/* ==================================================================
           4. BOTTOM SHEET: 3-DOT OPTIONS
@@ -740,24 +1224,21 @@ export default function ReviewOpportunityScreen({
           style={styles.modalOverlay}
           onPress={() => setMenuOpen(false)}
         >
-          {isPendingView && !isLost ? (
-            /* Pending Bid 3-Dot Menu: Edit Bid, Delete Bid, Need Help (or Delete Bid + Need Help when approved) */
+          {isPendingView && !isLost && !isWon && !isWithdrawn ? (
             <View
               style={[
                 styles.bottomSheetPending,
-                isApproved && styles.bottomSheetApproved,
+                deadlineInfo.isExpired && styles.bottomSheetApproved,
               ]}
             >
-              {!isApproved && (
+              {!deadlineInfo.isExpired && (
                 <>
-                  {/* Option 1: Edit Bid */}
                   <Pressable
                     accessibilityRole="button"
                     accessibilityLabel="Edit Bid"
                     onPress={() => {
                       setMenuOpen(false);
-                      setStatus('approved');
-                      onEditBid?.();
+                      onEditBid?.(mergedForAction);
                     }}
                     style={({ pressed }) => [
                       styles.menuOptionRow,
@@ -775,7 +1256,6 @@ export default function ReviewOpportunityScreen({
                 </>
               )}
 
-              {/* Option 2: Delete Bid */}
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="Delete Bid"
@@ -791,13 +1271,12 @@ export default function ReviewOpportunityScreen({
                 <View style={styles.menuOptionIconBox}>
                   <Trash2 size={18} color="#3E3E3E" strokeWidth={2} />
                 </View>
-                <Text style={styles.menuOptionText}>Delete Bid</Text>
+                <Text style={styles.menuOptionText}>Withdraw Bid</Text>
                 <ChevronRight size={18} color="#3E3E3E" strokeWidth={2.2} />
               </Pressable>
 
               <View style={styles.menuDivider} />
 
-              {/* Option 3: Need Help */}
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="Need Help"
@@ -822,7 +1301,6 @@ export default function ReviewOpportunityScreen({
               </Pressable>
             </View>
           ) : (
-            /* Normal Review / AMC 3-Dot Menu: Report Project (width: 390, height: 138, radius: 24) */
             <View style={styles.bottomSheetCard}>
               <Pressable
                 accessibilityRole="button"
@@ -848,17 +1326,17 @@ export default function ReviewOpportunityScreen({
       </Modal>
 
       {/* ==================================================================
-          5. DELETE BID CONFIRMATION MODAL (media_1795687139526_2054a25f.png)
+          5. WITHDRAW / DELETE BID CONFIRMATION MODAL
          ================================================================== */}
       <Modal
         visible={deleteModalOpen}
         transparent
         animationType="fade"
-        onRequestClose={() => setDeleteModalOpen(false)}
+        onRequestClose={() => !withdrawing && setDeleteModalOpen(false)}
       >
         <Pressable
           style={styles.modalOverlay}
-          onPress={() => setDeleteModalOpen(false)}
+          onPress={() => !withdrawing && setDeleteModalOpen(false)}
         >
           <View
             style={[
@@ -866,45 +1344,44 @@ export default function ReviewOpportunityScreen({
               { paddingBottom: Math.max(insets.bottom + 20, 28) },
             ]}
           >
-            {/* Title */}
             <Text style={styles.deleteModalTitle}>
-              Are you sure want to Delete Bid?
+              Are you sure want to Withdraw Bid?
             </Text>
 
-            {/* Subtitle */}
             <Text style={styles.deleteModalSubtitle}>
-              Deleted bids can’t be restore, Take{'\n'}Your Decision Wisely.
+              Withdrawn bids can’t be restored. Take{'\n'}Your Decision Wisely.
             </Text>
 
-            {/* Action Buttons Row */}
             <View style={styles.deleteBtnRow}>
-              {/* NO Button */}
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="No"
+                disabled={withdrawing}
                 onPress={() => setDeleteModalOpen(false)}
                 style={({ pressed }) => [
                   styles.deleteNoBtn,
-                  pressed && styles.btnPressed,
+                  pressed && !withdrawing && styles.btnPressed,
                 ]}
               >
                 <Text style={styles.deleteNoBtnText}>NO</Text>
               </Pressable>
 
-              {/* Yes, Delete Button */}
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="Yes, Delete"
-                onPress={() => {
-                  setDeleteModalOpen(false);
-                  onDeleteBid?.();
-                }}
+                disabled={withdrawing}
+                onPress={handleWithdrawBid}
                 style={({ pressed }) => [
                   styles.deleteYesBtn,
-                  pressed && styles.btnPressed,
+                  withdrawing && { opacity: 0.65 },
+                  pressed && !withdrawing && styles.btnPressed,
                 ]}
               >
-                <Text style={styles.deleteYesBtnText}>Yes, Delete</Text>
+                {withdrawing ? (
+                  <ActivityIndicator size="small" color="#FFFFFF" />
+                ) : (
+                  <Text style={styles.deleteYesBtnText}>Yes, Withdraw</Text>
+                )}
               </Pressable>
             </View>
           </View>
@@ -1715,6 +2192,120 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     fontSize: 14,
     lineHeight: 18,
+    color: '#FFFFFF',
+  },
+  deadlineCard: {
+    width: '100%',
+    maxWidth: 342,
+    alignSelf: 'center',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: '#E8F5E9',
+    borderWidth: 1,
+    borderColor: '#C8E6C9',
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+  },
+  deadlineCardExpired: {
+    backgroundColor: '#FEF2F2',
+    borderColor: '#FECACA',
+  },
+  deadlineText: {
+    flex: 1,
+    fontFamily: 'Manrope',
+    fontWeight: '600',
+    fontSize: 13,
+    color: GREEN,
+  },
+  deadlineTextExpired: {
+    color: '#B91C1C',
+  },
+  statusChipPill: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 20,
+  },
+  statusChipPillText: {
+    fontFamily: 'Manrope',
+    fontWeight: '700',
+    fontSize: 10,
+    letterSpacing: 0.3,
+  },
+  posterMonogram: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: '#E8F5E9',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  posterMonogramText: {
+    fontFamily: BRICOLAGE_BOLD_FONT,
+    fontWeight: BRICOLAGE_BOLD_WEIGHT,
+    fontSize: 16,
+    color: GREEN,
+  },
+  infoRequestItem: {
+    gap: 8,
+    paddingTop: 6,
+    borderTopWidth: 1,
+    borderTopColor: '#F0F0F0',
+  },
+  infoQuestionText: {
+    fontFamily: 'Manrope',
+    fontWeight: '600',
+    fontSize: 13,
+    color: '#141414',
+    lineHeight: 18,
+  },
+  infoReplyBox: {
+    backgroundColor: '#F4F8F5',
+    borderRadius: 10,
+    padding: 10,
+    gap: 2,
+  },
+  infoReplyLabel: {
+    fontFamily: 'Manrope',
+    fontWeight: '700',
+    fontSize: 11,
+    color: GREEN,
+  },
+  infoReplyText: {
+    fontFamily: 'Manrope',
+    fontWeight: '500',
+    fontSize: 13,
+    color: '#3E3E3E',
+  },
+  infoReplyForm: {
+    gap: 8,
+  },
+  infoReplyInput: {
+    minHeight: 44,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#E5E5E5',
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    fontFamily: 'Manrope',
+    fontSize: 13,
+    color: '#141414',
+    backgroundColor: '#FAFAFA',
+  },
+  infoReplyBtn: {
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: GREEN,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 16,
+    alignSelf: 'flex-end',
+  },
+  infoReplyBtnText: {
+    fontFamily: 'Manrope',
+    fontWeight: '700',
+    fontSize: 12,
     color: '#FFFFFF',
   },
 });

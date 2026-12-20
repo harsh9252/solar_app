@@ -52,6 +52,7 @@ export interface RequestOptions {
   token?: string | null;
   signal?: AbortSignal;
   headers?: Record<string, string>;
+  idempotencyKey?: string;
   timeoutMs?: number;
 }
 
@@ -149,9 +150,11 @@ function extractErrorFromPayload(
     if (obj.error && typeof obj.error === 'object') {
       const errObj = obj.error as Record<string, unknown>;
       const code =
-        typeof errObj.code === 'string' && errObj.code
-          ? errObj.code
-          : defaultCodeForStatus(status);
+        status === 429
+          ? 'RATE_LIMITED'
+          : typeof errObj.code === 'string' && errObj.code
+            ? errObj.code
+            : defaultCodeForStatus(status);
       const message =
         status === 429
           ? 'Too many attempts, try later'
@@ -171,9 +174,11 @@ function extractErrorFromPayload(
           : defaultMessageForStatus(status);
     const legacyDetails = (obj.errors ?? obj.details) as ApiErrorDetails;
     const legacyCode =
-      typeof obj.code === 'string' && obj.code
-        ? obj.code
-        : defaultCodeForStatus(status);
+      status === 429
+        ? 'RATE_LIMITED'
+        : typeof obj.code === 'string' && obj.code
+          ? obj.code
+          : defaultCodeForStatus(status);
 
     return new ApiError({
       status,
@@ -304,6 +309,7 @@ async function executeRequest<T>(
     token,
     signal,
     headers: customHeaders,
+    idempotencyKey,
     timeoutMs = REQUEST_TIMEOUT_MS,
   } = options;
 
@@ -312,6 +318,10 @@ async function executeRequest<T>(
     Accept: 'application/json',
     ...customHeaders,
   };
+
+  if (idempotencyKey && !headers['Idempotency-Key']) {
+    headers['Idempotency-Key'] = idempotencyKey;
+  }
 
   if (formData) {
     // Never set Content-Type manually for FormData; fetch sets multipart boundary.

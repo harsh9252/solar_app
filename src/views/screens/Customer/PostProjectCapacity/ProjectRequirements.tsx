@@ -1,5 +1,7 @@
 import React from 'react';
 import {
+  ActivityIndicator,
+  Image,
   Pressable,
   ScrollView,
   StatusBar,
@@ -18,6 +20,12 @@ import {
 } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
+  formatSolutionTypesLabel,
+  RequirementDraftFile,
+} from '../../../../api/requirements';
+import AuthImage from '../../../components/common/AuthImage';
+import StatusBanner from '../../../components/common/StatusBanner';
+import {
   POST_REQUIREMENT_HEADER_TOP,
   POST_REQUIREMENT_HEADING,
   PostRequirementBackButton,
@@ -27,17 +35,28 @@ const GREEN = '#007E3E';
 const INK = '#141414';
 const PAGE = 20;
 
+export type ProjectRequirementsReviewData = {
+  title?: string;
+  propertyType?: string | null;
+  systemTypes?: string[];
+  solarCapacity?: number;
+  batteryCapacity?: number;
+  location?: string;
+  state?: string;
+  city?: string;
+  area?: string;
+  pincode?: string;
+  files?: string[];
+  photos?: RequirementDraftFile[];
+  notes?: string;
+};
+
 type ProjectRequirementsScreenProps = {
-  data?: {
-    title?: string;
-    propertyType?: string | null;
-    systemTypes?: string[];
-    solarCapacity?: number;
-    batteryCapacity?: number;
-    location?: string;
-    files?: string[];
-    notes?: string;
-  };
+  data?: ProjectRequirementsReviewData;
+  loading?: boolean;
+  error?: string | null;
+  submitLabel?: string;
+  onDismissError?: () => void;
   onBack?: () => void;
   onPost?: () => void;
   onEditLocation?: () => void;
@@ -82,19 +101,24 @@ function DetailRow({
   title,
   subtitle,
   isInstrumentFont = false,
+  thumbnail,
 }: {
   icon: typeof Home;
   title: string;
   subtitle?: string;
   isInstrumentFont?: boolean;
+  thumbnail?: React.ReactNode;
 }) {
   return (
     <View style={styles.row}>
-      <View style={styles.iconCircle}>
-        <Icon size={18} color={GREEN} strokeWidth={1.9} />
-      </View>
+      {thumbnail ?? (
+        <View style={styles.iconCircle}>
+          <Icon size={18} color={GREEN} strokeWidth={1.9} />
+        </View>
+      )}
       <View style={styles.rowCopy}>
         <Text
+          numberOfLines={1}
           style={[
             styles.rowTitle,
             isInstrumentFont && styles.instrumentSemiBold,
@@ -108,8 +132,23 @@ function DetailRow({
   );
 }
 
+function isImageDraft(file: RequirementDraftFile): boolean {
+  if (file.type?.startsWith('image/')) return true;
+  const lower = file.name.toLowerCase();
+  return (
+    lower.endsWith('.jpg') ||
+    lower.endsWith('.jpeg') ||
+    lower.endsWith('.png') ||
+    lower.endsWith('.webp')
+  );
+}
+
 export default function ProjectRequirementsScreen({
   data,
+  loading = false,
+  error = null,
+  submitLabel = 'Post Project',
+  onDismissError,
   onBack,
   onPost,
   onEditLocation,
@@ -119,16 +158,27 @@ export default function ProjectRequirementsScreen({
 }: ProjectRequirementsScreenProps) {
   const insets = useSafeAreaInsets();
 
-  const locationText = data?.location || 'Cape Town, Western Cape';
+  const locationText =
+    data?.location ||
+    [data?.city, data?.state].filter(Boolean).join(', ') ||
+    'Location not selected';
+  const locationSubtitle = [data?.area, data?.pincode].filter(Boolean).join(' · ');
   const capacityText = data?.solarCapacity
     ? `${data.solarCapacity} kWp System Capacity`
-    : '3 kWp System Capacity';
+    : 'Capacity specified';
   const propertyText = data?.propertyType
     ? `${data.propertyType.charAt(0).toUpperCase() + data.propertyType.slice(1)} Property`
     : 'Residential Property';
-  const notesText =
-    data?.notes ||
-    'Ut vel tincidunt lorem. Duis urna lacus, pharetra sed interdum nec, volutpat condimentum felis. Ut justo ipsum, sodales a dictum id, faucibus nec quam.';
+  const solutionText = formatSolutionTypesLabel(data?.systemTypes ?? []);
+  const photos: RequirementDraftFile[] =
+    data?.photos && data.photos.length > 0
+      ? data.photos
+      : (data?.files ?? []).map((uri, idx) => ({
+          uri,
+          name: uri.split('/').pop() || `photo_${idx + 1}.jpg`,
+          type: 'image/jpeg',
+        }));
+  const notesText = data?.notes?.trim() || '';
 
   return (
     <View style={styles.root}>
@@ -147,13 +197,21 @@ export default function ProjectRequirementsScreen({
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
       >
+        {error ? (
+          <StatusBanner
+            message={error}
+            variant="error"
+            onDismiss={onDismissError}
+          />
+        ) : null}
+
         <Text style={styles.heading}>Review your project requirements</Text>
 
         {/* Location Card */}
         <Card label="LOCATION" onEdit={onEditLocation}>
           <DetailRow
             icon={MapPin}
-            subtitle="Atlantic Seaboard Region"
+            subtitle={locationSubtitle || undefined}
             title={locationText}
           />
         </Card>
@@ -162,7 +220,7 @@ export default function ProjectRequirementsScreen({
         <Card label="SYSTEM SIZE" onEdit={onEditSystemSize}>
           <DetailRow
             icon={Zap}
-            subtitle="Suitable for medium-sized homes"
+            subtitle={data?.title || 'System requirement'}
             title={capacityText}
           />
         </Card>
@@ -171,58 +229,95 @@ export default function ProjectRequirementsScreen({
         <Card label="SPECIFICATIONS" onEdit={onEditSpecifications}>
           <DetailRow
             icon={SolarPanel}
-            subtitle="Generate clean electricity from sunlight"
-            title="Solar Panels"
+            subtitle={data?.title || 'Selected solar solution'}
+            title={solutionText}
           />
           <View style={styles.divider} />
           <DetailRow
             icon={Home}
-            subtitle="Single family household setup"
+            subtitle="Property category"
             title={propertyText}
           />
         </Card>
 
         {/* Documents Card */}
         <Card label="DOCUMENTS" isDocumentCard onEdit={onEditDocuments}>
-          <DetailRow
-            icon={FileText}
-            subtitle="2.4 MB · Uploaded successfully"
-            title="site_photo_1"
-            isInstrumentFont
-          />
-          <DetailRow
-            icon={FileText}
-            subtitle="2.4 MB · Uploaded successfully"
-            title="site_photo_2"
-            isInstrumentFont
-          />
-          <DetailRow
-            icon={FileText}
-            subtitle="2.4 MB · Uploaded successfully"
-            title="site_photo_3"
-            isInstrumentFont
-          />
-          <View style={styles.divider} />
-          <View style={styles.row}>
-            <View style={styles.iconCircle}>
-              <StickyNote size={18} color={GREEN} strokeWidth={1.9} />
-            </View>
-            <View style={styles.rowCopy}>
-              <Text style={styles.instrumentSemiBold}>Additional notes</Text>
-              <Text style={styles.notesBody}>{notesText}</Text>
-            </View>
-          </View>
+          {photos.length === 0 ? (
+            <DetailRow
+              icon={FileText}
+              subtitle="No photos selected"
+              title="Tap Edit to add photos"
+              isInstrumentFont
+            />
+          ) : (
+            photos.map((photo, idx) => {
+              const showImg = isImageDraft(photo);
+              const thumb = showImg ? (
+                photo.isExisting ? (
+                  <AuthImage
+                    source={{ uri: photo.uri }}
+                    style={styles.thumb}
+                    resizeMode="cover"
+                  />
+                ) : (
+                  <Image
+                    source={{ uri: photo.uri }}
+                    style={styles.thumb}
+                    resizeMode="cover"
+                  />
+                )
+              ) : undefined;
+              return (
+                <DetailRow
+                  key={photo.id || `${photo.uri}-${idx}`}
+                  icon={FileText}
+                  thumbnail={thumb}
+                  subtitle={
+                    photo.size
+                      ? `${Math.max(1, Math.round(photo.size / 1024))} KB · Attached`
+                      : 'Attached'
+                  }
+                  title={photo.name}
+                  isInstrumentFont
+                />
+              );
+            })
+          )}
+          {notesText ? (
+            <>
+              <View style={styles.divider} />
+              <View style={styles.row}>
+                <View style={styles.iconCircle}>
+                  <StickyNote size={18} color={GREEN} strokeWidth={1.9} />
+                </View>
+                <View style={styles.rowCopy}>
+                  <Text style={styles.instrumentSemiBold}>Additional notes</Text>
+                  <Text style={styles.notesBody}>{notesText}</Text>
+                </View>
+              </View>
+            </>
+          ) : null}
         </Card>
       </ScrollView>
 
       <View style={[styles.footer, { paddingBottom: insets.bottom + 12 }]}>
         <Pressable
-          accessibilityLabel="Post Project"
+          accessibilityLabel={submitLabel}
           accessibilityRole="button"
+          accessibilityState={{ disabled: loading, busy: loading }}
+          disabled={loading}
           onPress={onPost}
-          style={({ pressed }) => [styles.postButton, pressed && styles.pressed]}
+          style={({ pressed }) => [
+            styles.postButton,
+            loading && styles.postButtonDisabled,
+            pressed && !loading && styles.pressed,
+          ]}
         >
-          <Text style={styles.postText}>Post Project</Text>
+          {loading ? (
+            <ActivityIndicator size="small" color="#FFFFFF" />
+          ) : (
+            <Text style={styles.postText}>{submitLabel}</Text>
+          )}
         </Pressable>
       </View>
     </View>
@@ -272,7 +367,7 @@ const styles = StyleSheet.create({
     alignSelf: 'center',
   },
   documentCard: {
-    minHeight: 296,
+    minHeight: 160,
   },
   cardHead: {
     flexDirection: 'row',
@@ -317,6 +412,12 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     backgroundColor: '#E8F5E9',
   },
+  thumb: {
+    width: 38,
+    height: 38,
+    borderRadius: 12,
+    backgroundColor: '#F3F4F6',
+  },
   rowCopy: { flex: 1, gap: 2, paddingTop: 2 },
   rowTitle: {
     color: INK,
@@ -332,7 +433,7 @@ const styles = StyleSheet.create({
     fontFamily: 'Manrope',
     fontSize: 13,
     fontWeight: '400',
-    lineHeight: 13,
+    lineHeight: 16,
     letterSpacing: 0,
     marginTop: 4,
   },
@@ -376,6 +477,9 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.16,
     shadowRadius: 10,
     elevation: 6,
+  },
+  postButtonDisabled: {
+    opacity: 0.65,
   },
   postText: {
     fontFamily: 'Manrope',

@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
+  ActivityIndicator,
   Platform,
   Pressable,
   StatusBar,
@@ -14,6 +15,15 @@ import {
   XCircle,
 } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import {
+  duplicateRequirement,
+  formatSolutionTypesLabel,
+  getRequirementActionErrorMessage,
+  getRequirementDetail,
+  RequirementDetail,
+} from '../../../../api/requirements';
+import { formatDate } from '../../../../utils/format';
+import StatusBanner from '../../../components/common/StatusBanner';
 import ProjectMoreSheet from './ProjectMoreSheet';
 import ProjectDetailsScreen from './ProjectDetailsScreen';
 
@@ -54,8 +64,9 @@ const MANROPE_BOLD_FONT = 'Manrope';
 const MANROPE_BOLD_WEIGHT = '700' as const;
 
 export type ProjectCancelledDetailsScreenProps = {
+  requirementId?: string;
   onBack?: () => void;
-  onRepostRequirements?: () => void;
+  onRepostRequirements?: (cloned?: RequirementDetail) => void;
   projectTitle?: string;
   projectId?: string;
   systemType?: string;
@@ -65,25 +76,91 @@ export type ProjectCancelledDetailsScreenProps = {
 };
 
 export default function ProjectCancelledDetailsScreen({
+  requirementId,
   onBack,
   onRepostRequirements,
   projectTitle = 'Residential Solar Installation',
   projectId = 'ZBE-99201',
   systemType = 'On-Grid Solar',
-  cancelledOn = '14 Aug 2026',
+  cancelledOn = '—',
   cancelledBy = 'Cancelled by Customer',
-  cancellationReason = 'The project was cancelled because the customer decided not to proceed with the installation at this time.',
+  cancellationReason = 'This requirement was cancelled.',
 }: ProjectCancelledDetailsScreenProps) {
   const insets = useSafeAreaInsets();
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [viewingDetails, setViewingDetails] = useState(false);
+  const [detail, setDetail] = useState<RequirementDetail | null>(null);
+  const [loading, setLoading] = useState(Boolean(requirementId));
+  const [reposting, setReposting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!requirementId) return;
+    let active = true;
+    setLoading(true);
+    setError(null);
+    getRequirementDetail(requirementId)
+      .then(res => {
+        if (active) setDetail(res);
+      })
+      .catch(err => {
+        if (active) setError(getRequirementActionErrorMessage(err));
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [requirementId]);
+
+  const resolvedTitle = detail?.title ?? projectTitle;
+  const resolvedCode = detail?.code ?? projectId;
+  const resolvedSystemType = detail
+    ? formatSolutionTypesLabel(detail.solutionTypes)
+    : systemType;
+  const resolvedSpecs = detail
+    ? [
+        detail.capacityKw ? `${detail.capacityKw} kW` : null,
+        detail.city || null,
+        detail.state || null,
+      ]
+        .filter(Boolean)
+        .join(' · ')
+    : '';
+  const resolvedCancelledOn = detail?.cancelledAt
+    ? formatDate(detail.cancelledAt)
+    : detail?.updatedAt
+      ? formatDate(detail.updatedAt)
+      : cancelledOn;
+  const resolvedCancelledBy = detail?.cancelledBy || cancelledBy;
+  const resolvedReason = detail?.cancellationReason || cancellationReason;
+
+  const handleRepost = async () => {
+    if (reposting) return;
+    if (!requirementId) {
+      onRepostRequirements?.();
+      return;
+    }
+    setReposting(true);
+    setError(null);
+    try {
+      const cloned = await duplicateRequirement(requirementId);
+      onRepostRequirements?.(cloned);
+    } catch (err) {
+      setError(getRequirementActionErrorMessage(err));
+    } finally {
+      setReposting(false);
+    }
+  };
 
   if (viewingDetails) {
     return (
       <ProjectDetailsScreen
+        requirementId={requirementId}
         onBack={() => setViewingDetails(false)}
         title="Project Details"
-        subtitle={`Rooftop Solar • ID: ${projectId}`}
+        subtitle={`ID: ${resolvedCode}`}
       />
     );
   }
@@ -104,9 +181,9 @@ export default function ProjectCancelledDetailsScreen({
         </Pressable>
 
         <View style={styles.headerTitleWrap}>
-          <Text style={styles.headerTitle}>Project Completed</Text>
+          <Text style={styles.headerTitle}>Cancelled Requirement</Text>
           <Text style={styles.headerSubtitle}>
-            Rooftop Solar • ID: {projectId}
+            ID: {resolvedCode}
           </Text>
         </View>
 
@@ -121,62 +198,68 @@ export default function ProjectCancelledDetailsScreen({
       </View>
 
       {/* Fixed (Non-scrolling) Content Body */}
-      <View style={styles.fixedBody}>
-        {/* ==================================================================
-            1. HERO CANCELLED BADGE
-           ================================================================== */}
-        <View style={styles.heroSection}>
-          <View style={styles.badgeOuter}>
-            <View style={styles.badgeInner}>
-              <XCircle size={40} color="#F7B53A" strokeWidth={2.5} />
-            </View>
-          </View>
-
-          <Text style={styles.heroTitle}>Project Cancelled</Text>
-          <Text style={styles.heroSubtitle}>
-            This project was cancelled and is no longer active.
-          </Text>
+      {loading ? (
+        <View style={[styles.fixedBody, { justifyContent: 'center' }]}>
+          <ActivityIndicator size="large" color={GREEN} />
         </View>
+      ) : (
+        <View style={styles.fixedBody}>
+          {error ? (
+            <StatusBanner
+              message={error}
+              variant="error"
+              onDismiss={() => setError(null)}
+            />
+          ) : null}
 
-        {/* ==================================================================
-            2. SECTION-2 SUMMARY CARD
-           ================================================================== */}
-        <View style={styles.summaryCard}>
-          <View style={styles.summaryHeader}>
-            <Text style={styles.projectMainTitle}>{projectTitle}</Text>
-            <Text style={styles.projectMainSpecs}>5 kW · Chandigarh</Text>
+          <View style={styles.heroSection}>
+            <View style={styles.badgeOuter}>
+              <View style={styles.badgeInner}>
+                <XCircle size={40} color="#F7B53A" strokeWidth={2.5} />
+              </View>
+            </View>
+
+            <Text style={styles.heroTitle}>Project Cancelled</Text>
+            <Text style={styles.heroSubtitle}>
+              This requirement was cancelled and is no longer active.
+            </Text>
           </View>
 
-          <View style={styles.divider} />
-
-          <View style={styles.metaSection}>
-            <View style={styles.metaRow}>
-              <Text style={styles.metaLabel}>System Type</Text>
-              <Text style={styles.metaValue}>{systemType}</Text>
+          <View style={styles.summaryCard}>
+            <View style={styles.summaryHeader}>
+              <Text style={styles.projectMainTitle}>{resolvedTitle}</Text>
+              {resolvedSpecs ? (
+                <Text style={styles.projectMainSpecs}>{resolvedSpecs}</Text>
+              ) : null}
             </View>
 
             <View style={styles.divider} />
 
-            <View style={styles.metaRow}>
-              <Text style={styles.metaLabel}>Cancelled on</Text>
-              <Text style={styles.metaValue}>{cancelledOn}</Text>
+            <View style={styles.metaSection}>
+              <View style={styles.metaRow}>
+                <Text style={styles.metaLabel}>System Type</Text>
+                <Text style={styles.metaValue}>{resolvedSystemType}</Text>
+              </View>
+
+              <View style={styles.divider} />
+
+              <View style={styles.metaRow}>
+                <Text style={styles.metaLabel}>Cancelled on</Text>
+                <Text style={styles.metaValue}>{resolvedCancelledOn}</Text>
+              </View>
+            </View>
+          </View>
+
+          <View style={styles.whyCancelledCard}>
+            <Text style={styles.cardHeading}>Why was this project cancelled?</Text>
+
+            <View style={styles.innerReasonBox}>
+              <Text style={styles.reasonTitle}>{resolvedCancelledBy}</Text>
+              <Text style={styles.reasonText}>{resolvedReason}</Text>
             </View>
           </View>
         </View>
-
-        {/* ==================================================================
-            3. WHY WAS THIS PROJECT CANCELLED? (FRAME)
-           ================================================================== */}
-        <View style={styles.whyCancelledCard}>
-          <Text style={styles.cardHeading}>Why was this project cancelled?</Text>
-
-          {/* Inner Reason Box: 302 x 113 */}
-          <View style={styles.innerReasonBox}>
-            <Text style={styles.reasonTitle}>{cancelledBy}</Text>
-            <Text style={styles.reasonText}>{cancellationReason}</Text>
-          </View>
-        </View>
-      </View>
+      )}
 
       {/* ==================================================================
           BOTTOM STICKY REPOST BUTTON
@@ -190,11 +273,23 @@ export default function ProjectCancelledDetailsScreen({
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Repost the Requirements"
-          onPress={onRepostRequirements}
-          style={({ pressed }) => [styles.repostBtn, pressed && styles.pressed]}
+          accessibilityState={{ disabled: reposting, busy: reposting }}
+          disabled={reposting}
+          onPress={handleRepost}
+          style={({ pressed }) => [
+            styles.repostBtn,
+            reposting && styles.pressed,
+            pressed && !reposting && styles.pressed,
+          ]}
         >
-          <Text style={styles.repostBtnText}>Repost the Requirements</Text>
-          <ArrowRight size={18} color="#FFFFFF" strokeWidth={2.6} />
+          {reposting ? (
+            <ActivityIndicator size="small" color="#FFFFFF" />
+          ) : (
+            <>
+              <Text style={styles.repostBtnText}>Repost the Requirements</Text>
+              <ArrowRight size={18} color="#FFFFFF" strokeWidth={2.6} />
+            </>
+          )}
         </Pressable>
       </View>
 

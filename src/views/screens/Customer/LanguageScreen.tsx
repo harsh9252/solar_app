@@ -1,6 +1,8 @@
-import React from 'react';
+import React, { useState } from 'react';
 import OnboardingScreen from '../Common/OnboardingScreen';
 import { updateLanguage } from '../../../api/customer';
+import { isApiError } from '../../../api/errors';
+import { useLanguage } from '../../../i18n/LanguageContext';
 
 /**
  * Language selection reached from Profile > Profile Information ke niche
@@ -16,15 +18,37 @@ export default function LanguageScreen({
   onBack,
   onContinue,
 }: LanguageScreenProps) {
+  const { setLanguage } = useLanguage();
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
   return (
     <OnboardingScreen
       onBack={onBack}
-      onContinue={(language) => {
-        updateLanguage(language).catch(() => {
-          // Persisted locally via LanguageContext; ignore transient network/rate-limit errors
-        });
-        onContinue?.(language);
-        onBack?.();
+      loading={saving}
+      error={error}
+      onContinue={async (language) => {
+        if (saving) return;
+        setSaving(true);
+        setError(null);
+        setLanguage(language);
+        try {
+          await updateLanguage(language);
+          onContinue?.(language);
+          onBack?.();
+        } catch (err) {
+          if (isApiError(err)) {
+            setError(
+              err.status === 429
+                ? 'Too many attempts, try later'
+                : err.message,
+            );
+          } else {
+            setError('Could not save language preference. Please try again.');
+          }
+        } finally {
+          setSaving(false);
+        }
       }}
     />
   );

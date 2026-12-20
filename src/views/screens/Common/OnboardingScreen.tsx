@@ -1,5 +1,6 @@
 import React from 'react';
 import {
+  ActivityIndicator,
   Platform,
   Pressable,
   ScrollView,
@@ -47,11 +48,15 @@ export const LANGUAGES = [
 type OnboardingScreenProps = {
   onContinue: (language: string) => void;
   onBack?: () => void;
+  loading?: boolean;
+  error?: string | null;
 };
 
 export default function OnboardingScreen({
   onContinue,
   onBack,
+  loading = false,
+  error = null,
 }: OnboardingScreenProps) {
   const insets = useSafeAreaInsets();
   const { language: selectedLanguage, setLanguage, t } = useLanguage();
@@ -165,17 +170,33 @@ export default function OnboardingScreen({
             { bottom: Math.max(insets.bottom + 16, 50) },
           ]}
         >
+          {error ? (
+            <Text style={styles.errorText}>{error}</Text>
+          ) : null}
           <Pressable
             accessibilityLabel={`${t('continue') || 'Continue'} (${selectedLanguage})`}
             accessibilityRole="button"
-            onPress={() => onContinue(selectedLanguage)}
+            accessibilityState={{ disabled: loading, busy: loading }}
+            disabled={loading}
+            onPress={() => {
+              if (!loading) {
+                onContinue(selectedLanguage);
+              }
+            }}
             style={({ pressed }) => [
               styles.continueButton,
-              pressed && styles.btnPressed,
+              loading && { opacity: 0.7 },
+              pressed && !loading && styles.btnPressed,
             ]}
           >
-            <Text style={styles.continueButtonText}>{t('continue') || 'Continue'}</Text>
-            <ArrowRight size={18} color="#FFFFFF" strokeWidth={2.4} />
+            {loading ? (
+              <ActivityIndicator size="small" color="#FFFFFF" />
+            ) : (
+              <>
+                <Text style={styles.continueButtonText}>{t('continue') || 'Continue'}</Text>
+                <ArrowRight size={18} color="#FFFFFF" strokeWidth={2.4} />
+              </>
+            )}
           </Pressable>
         </View>
       </View>
@@ -328,5 +349,14 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     fontFamily: 'Manrope',
     color: '#FFFFFF',
+  },
+  errorText: {
+    marginBottom: 8,
+    paddingHorizontal: 16,
+    fontSize: 12,
+    fontWeight: '500',
+    fontFamily: 'Manrope',
+    color: '#D32F2F',
+    textAlign: 'center',
   },
 });

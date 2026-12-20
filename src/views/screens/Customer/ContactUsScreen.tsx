@@ -1,17 +1,18 @@
-import React, { ComponentRef, useRef, useState } from 'react';
+import React, { useState, useRef } from 'react';
 import {
-  KeyboardAvoidingView,
   Platform,
+  View,
+  Text,
+  StyleSheet,
   Pressable,
   ScrollView,
   StatusBar,
-  StyleSheet,
-  Text,
   TextInput,
-  View,
 } from 'react-native';
 import { ArrowLeft, Check } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { raiseTicket, getMyTickets } from '../../../../api/support';
+import { ApiError } from '../../../../api/errors';
 
 const GREEN = '#007E3E';
 const INK_DARK = '#141414';
@@ -39,63 +40,81 @@ export default function ContactUsScreen({
   onSubmitSuccess,
 }: ContactUsScreenProps) {
   const insets = useSafeAreaInsets();
-  const subjectInputRef = useRef<ComponentRef<typeof TextInput>>(null);
-  const descriptionInputRef = useRef<ComponentRef<typeof TextInput>>(null);
-  const [subject, setSubject] = useState('');
-  const [description, setDescription] = useState('');
-  const [focusedField, setFocusedField] = useState<'subject' | 'description' | null>(null);
-  const [submitted, setSubmitted] = useState(false);
+  const [subject, setSubject] = useState<string>('');
+  const [description, setDescription] = useState<string>('');
+  const [type, setType] = useState<'help' | 'contact' | 'complaint'>('help');
+  const [category, setCategory] = useState<string>('');
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [tickets, setTickets] = useState<any[]>([]);
+  const [myTicketsLoading, setMyTicketsLoading] = useState(true);
+  const [subjectInputRef, setSubjectInputRef] = useRef<any>(null);
+  const [descriptionInputRef, setDescriptionInputRef] = useRef<any>(null);
 
-  const handleSubmit = () => {
-    setSubmitted(true);
+  // Fetch my tickets on mount
+  useEffect(() => {
+    async function fetchTickets() {
+      setMyTicketsLoading(true);
+      setError(null);
+      try {
+        const result = await getMyTickets();
+        if (result.success && result.tickets) {
+          setTickets(result.tickets);
+        }
+      } catch (err: any) {
+        console.error('Failed to fetch tickets:', err);
+        setError(err.message || 'Failed to load tickets');
+      } finally {
+        setMyTicketsLoading(false);
+      }
+    }
+    fetchTickets();
+  }, []);
+
+  const handleSubmit = async () => {
+    if (!subject.trim() || !description.trim()) {
+      setError('Please fill in all fields (subject and description)');
+      return;
+    }
+
+    setSubmitting(true);
+    setError(null);
+
+    try {
+      const result = await raiseTicket({
+        type,
+        category,
+        subject: subject.trim(),
+        description: description.trim(),
+        attachments: [],
+      });
+
+      if (result.success) {
+        setSubmitting(false);
+        setSubject('');
+        setDescription('');
+        setType('help');
+        setCategory('');
+        onSubmitSuccess?.();
+      } else if (result.error) {
+        setError(result.error.message || 'Failed to submit ticket');
+      } else {
+        setError('Failed to submit ticket. Please try again.');
+      }
+    } catch (err: any) {
+      console.error('Ticket submission error:', err);
+      setError(err.message || 'Failed to submit ticket. Please try again.');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
-  if (submitted) {
-    return (
-      <View
-        style={[
-          styles.successRoot,
-          {
-            paddingTop: insets.top + 20,
-            paddingBottom: insets.bottom + 20,
-          },
-        ]}
-      >
-        <StatusBar barStyle="dark-content" />
-
-        <View style={styles.centerWrap}>
-          <View style={styles.iconOuterRing}>
-            <View style={styles.iconInnerCircle}>
-              <Check size={36} color={GREEN} strokeWidth={3.5} />
-            </View>
-          </View>
-
-          <Text style={styles.successTitle}>Message Sent Successfully</Text>
-          <Text style={styles.successSubtitle}>
-            Thank you for reaching out. Our support team has received your message and will get back to you shortly.
-          </Text>
-        </View>
-
-        <View style={styles.successBottom}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Back to Profile"
-            onPress={() => {
-              setSubmitted(false);
-              onSubmitSuccess?.();
-              onBack?.();
-            }}
-            style={({ pressed }) => [
-              styles.submitBtn,
-              pressed && styles.pressed,
-            ]}
-          >
-            <Text style={styles.submitBtnText}>Back to Profile</Text>
-          </Pressable>
-        </View>
-      </View>
-    );
-  }
+  // Load type options based on category
+  const typeOptions = [
+    { label: 'Help/Support', value: 'help', description: 'General help and support' },
+    { label: 'Contact Us', value: 'contact', description: 'Get in touch with us' },
+    { label: 'Complaint', value: 'complaint', description: ' lodge a complaint' },
+  ];
 
   return (
     <View style={styles.root}>
@@ -103,13 +122,11 @@ export default function ContactUsScreen({
 
       {/* ==================================================================
           1. HEADER BLOCK (Dark Background with Back Button & Title)
-         ================================================================== */}
+         ================================================================== */
       <View
         style={[
           styles.headerBlock,
-          {
-            paddingTop: insets.top,
-          },
+          { paddingTop: insets.top },
         ]}
       >
         <View style={styles.headerContentRow}>
@@ -118,10 +135,7 @@ export default function ContactUsScreen({
             accessibilityLabel="Back"
             accessibilityRole="button"
             onPress={onBack}
-            style={({ pressed }) => [
-              styles.backButtonBox,
-              pressed && styles.pressed,
-            ]}
+            style={({ pressed }) => [styles.backButtonBox, pressed && styles.pressed]}
           >
             <ArrowLeft size={18} color="#FFFFFF" strokeWidth={2.4} />
           </Pressable>
@@ -131,95 +145,129 @@ export default function ContactUsScreen({
         </View>
       </View>
 
-      <KeyboardAvoidingView
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        style={styles.keyboardView}
+      <ScrollView
+        style={styles.scroll}
+        contentContainerStyle={[styles.scrollContent, { paddingBottom: insets.bottom + 100 }]}
+        keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator={false}
       >
-        <ScrollView
-          style={styles.scroll}
-          contentContainerStyle={[
-            styles.scrollContent,
-            { paddingBottom: insets.bottom + 100 },
-          ]}
-          keyboardShouldPersistTaps="handled"
-          showsVerticalScrollIndicator={false}
-        >
-          {/* Field 1: Subject */}
-          <View style={styles.fieldGroup}>
-            <Text style={styles.fieldLabel}>Subject</Text>
-            <Pressable
-              onPress={() => subjectInputRef.current?.focus()}
-              style={[
-                styles.inputBox,
-                focusedField === 'subject' && styles.frameFocused,
-              ]}
-            >
-              <TextInput
-                ref={subjectInputRef}
-                style={styles.textInputSingle}
-                placeholder="Subject"
-                placeholderTextColor="#9CA3AF"
-                value={subject}
-                onFocus={() => setFocusedField('subject')}
-                onBlur={() =>
-                  setFocusedField((prev) => (prev === 'subject' ? null : prev))
-                }
-                onChangeText={setSubject}
-              />
-            </Pressable>
+        {/* Field 1: Type Selection */}
+        <View style={styles.fieldGroup}>
+          <Text style={styles.fieldLabel}>Issue Type</Text>
+          <View style={styles.typeSelector}>
+            {typeOptions.map((opt) => (
+              <Pressable
+                key={opt.value}
+                accessibilityRole="button"
+                accessibilityLabel={opt.label}
+                onPress={() => setType(opt.value)}
+                style={({ pressed }) => [
+                  styles.typeOption,
+                  pressed && styles.typeOptionPressed,
+                ]}
+              >
+                <Text style={[{ ...styles.typeOptionText, color: type === opt.value ? GREEN : MUTED_GRAY }]}>{opt.label}</Text>
+              </Pressable>
+            ))}
           </View>
+        </View>
 
-          {/* Field 2: Description */}
-          <View style={styles.fieldGroup}>
-            <Text style={styles.fieldLabel}>Description</Text>
-            <Pressable
-              onPress={() => descriptionInputRef.current?.focus()}
-              style={[
-                styles.descriptionBox,
-                focusedField === 'description' && styles.frameFocused,
-              ]}
-            >
-              <TextInput
-                ref={descriptionInputRef}
-                style={styles.textInputMulti}
-                multiline
-                numberOfLines={6}
-                placeholder="Explain us here..."
-                placeholderTextColor="#9CA3AF"
-                value={description}
-                onFocus={() => setFocusedField('description')}
-                onBlur={() =>
-                  setFocusedField((prev) =>
-                    prev === 'description' ? null : prev,
-                  )
-                }
-                onChangeText={setDescription}
-                textAlignVertical="top"
-              />
-            </Pressable>
-          </View>
-        </ScrollView>
+        {/* Field 2: Category */}
+        <View style={styles.fieldGroup}>
+          <Text style={styles.fieldLabel}>Category</Text>
+          <TextInput
+            style={styles.textInputSingle}
+            placeholder="Category (optional)"
+            value={category || ''}
+            onChangeText={setCategory}
+            placeholderTextColor="#9CA3AF"
+          />
+        </View>
 
-        {/* Bottom Submit Button */}
-        <View
-          style={[
-            styles.bottomBar,
-            { paddingBottom: Math.max(insets.bottom, 16) + 12 },
-          ]}
-        >
+        {/* Field 3: Subject */}
+        <View style={styles.fieldGroup}>
+          <Text style={styles.fieldLabel}>Subject</Text>
           <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Submit"
-            onPress={handleSubmit}
-            style={({ pressed }) => [
-              styles.submitBtn,
-              pressed && styles.pressed,
-            ]}
+            onPress={() => subjectInputRef.current?.focus()}
+            style={[styles.inputBox, focusedField === 'subject' && styles.frameFocused]}
           >
-            <Text style={styles.submitBtnText}>Submit</Text>
+            <TextInput
+              ref={subjectInputRef}
+              style={styles.textInputSingle}
+              placeholder="Subject"
+              placeholderTextColor="#9CA3AF"
+              value={subject}
+              onFocus={() => setFocusedField('subject')}
+              onBlur={() => setFocusedField((prev) => (prev === 'subject' ? null : prev))}
+              onChangeText={setSubject}
+            />
           </Pressable>
         </View>
-      </KeyboardAvoidingView>
+
+        {/* Field 4: Description */}
+        <View style={styles.fieldGroup}>
+          <Text style={styles.fieldLabel}>Description</Text>
+          <Pressable
+            onPress={() => descriptionInputRef.current?.focus()}
+            style={[styles.descriptionBox, focusedField === 'description' && styles.frameFocused]}
+          >
+            <TextInput
+              ref={descriptionInputRef}
+              style={styles.textInputMulti}
+              multiline
+              numberOfLines={6}
+              placeholder="Explain us here..."
+              placeholderTextColor="#9CA3AF"
+              value={description}
+              onFocus={() => setFocusedField('description')}
+              onBlur={() =>
+                setFocusedField((prev) => (prev === 'description' ? null : prev))
+              }
+              onChangeText={setDescription}
+              textAlignVertical="top"
+            />
+          </Pressable>
+        </View>
+      </ScrollView>
+
+      {/* Bottom Submit Button */}
+      <View
+        style={[styles.bottomBar, { paddingBottom: Math.max(insets.bottom, 16) + 12 }]}
+      >
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Submit"
+          onPress={handleSubmit}
+          style={({ pressed }) => [styles.submitBtn, pressed && styles.pressed]}
+        >
+          <Text style={styles.submitBtnText}>
+            {submitting ? 'Submitting...' : 'Submit'}
+          </Text>
+        </Pressable>
+      </View>
+
+      {/* Error State */}
+      {error && (
+        <View style={styles.errorBanner}>
+          <Text style={styles.errorText}>{error}</Text>
+        </View>
+      )}
+
+      {/* My Tickets List */}
+      {tickets.length > 0 && (
+        <View style={styles.ticketsSection}>
+          <Text style={styles.ticketsHeading}>My Tickets</Text>
+          <View style={styles.ticketsList}>
+            {tickets.map((ticket) => (
+              <View key={ticket.id} style={styles.ticketItem}>
+                <Text style={styles.ticketSubject}>{ticket.subject || 'No subject'}</Text>
+                <Text style={styles.ticketStatus}>{ticket.status.toUpperCase()}</Text>
+                <Text style={styles.ticketDate}>{ticket.filedDate}</Text>
+              </View>
+            ))}
+          </View>
+        </View>
+      )}
     </View>
   );
 }
@@ -228,9 +276,6 @@ const styles = StyleSheet.create({
   root: {
     flex: 1,
     backgroundColor: '#FAFAFA',
-  },
-  keyboardView: {
-    flex: 1,
   },
   pressed: {
     opacity: 0.88,
@@ -320,6 +365,32 @@ const styles = StyleSheet.create({
     minHeight: 108,
   },
 
+  /* Type Selector */
+  typeSelector: {
+    gap: 6,
+    padding: 12,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: BORDER_LIGHT,
+    backgroundColor: '#FFFFFF',
+  },
+  typeOption: {
+    padding: 8,
+    borderRadius: 8,
+  },
+  typeOptionPressed: {
+    backgroundColor: GREEN,
+  },
+  typeOptionText: {
+    fontFamily: 'Manrope',
+    fontSize: 13,
+    color: '#787A76',
+  },
+  typeOptionTextActive: {
+    color: GREEN,
+    fontWeight: '600',
+  },
+
   /* Bottom Submit Bar */
   frameFocused: {
     borderColor: GREEN,
@@ -361,56 +432,60 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
   },
 
-  /* Success Screen */
-  successRoot: {
-    flex: 1,
-    backgroundColor: '#FFFFFF',
-    paddingHorizontal: 24,
+  /* Error Banner */
+  errorBanner: {
+    marginHorizontal: 20,
+    marginVertical: 12,
+    padding: 12,
+    backgroundColor: '#FFF0F0',
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#EF4444',
+  },
+  errorText: {
+    color: '#EF4444',
+    fontFamily: 'Manrope',
+    fontSize: 14,
+  },
+
+  /* My Tickets Section */
+  ticketsSection: {
+    marginHorizontal: 20,
+    marginVertical: 12,
+  },
+  ticketsHeading: {
+    fontFamily: 'Manrope',
+    fontWeight: '600',
+    fontSize: 14,
+    color: INK_DARK,
+    marginBottom: 8,
+  },
+  ticketsList: {
+    gap: 8,
+  },
+  ticketItem: {
+    padding: 12,
+    backgroundColor: '#F9FAFB',
+    borderRadius: 8,
+    flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
   },
-  centerWrap: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingHorizontal: 16,
-    gap: 16,
-    marginTop: 'auto',
-    marginBottom: 'auto',
-  },
-  iconOuterRing: {
-    width: 120,
-    height: 120,
-    borderRadius: 60,
-    backgroundColor: '#E8F5E9',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  iconInnerCircle: {
-    width: 80,
-    height: 80,
-    borderRadius: 40,
-    backgroundColor: '#C8E6C9',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  successTitle: {
-    fontFamily: BRICOLAGE_BOLD_FONT,
-    fontWeight: BRICOLAGE_EXTRABOLD_WEIGHT,
-    fontSize: 22,
-    lineHeight: 28,
-    color: INK_DARK,
-    textAlign: 'center',
-  },
-  successSubtitle: {
+  ticketSubject: {
     fontFamily: 'Manrope',
-    fontWeight: '400',
-    fontSize: 14,
-    lineHeight: 20,
-    color: MUTED_GRAY,
-    textAlign: 'center',
+    fontSize: 13,
+    color: INK_DARK,
   },
-  successBottom: {
-    width: '100%',
-    paddingBottom: 16,
+  ticketStatus: {
+    fontFamily: 'Manrope',
+    fontSize: 11,
+    fontWeight: '500',
+    color: GREEN,
+    marginLeft: 8,
+  },
+  ticketDate: {
+    fontFamily: 'Manrope',
+    fontSize: 11,
+    color: MUTED_GRAY,
   },
 });

@@ -23,7 +23,6 @@ import {
   Home,
   IndianRupee,
   Landmark,
-  MessageSquare,
   Search,
   ShieldCheck,
   Star,
@@ -32,6 +31,7 @@ import {
 } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Defs, LinearGradient, Rect, Stop } from 'react-native-svg';
+import ChatTabIcon from '../../components/common/ChatTabIcon';
 import TermsAndConditionsScreen from '../Customer/TermsAndConditionsScreen';
 
 const GREEN = '#007E3E';
@@ -412,7 +412,7 @@ export default function VendorAccountScreen({
           onPress={onNavigateChats}
           style={({ pressed }) => [styles.navItem, pressed && styles.pressed]}
         >
-          <MessageSquare size={20} color={MUTED_GRAY} strokeWidth={2} />
+          <ChatTabIcon color={MUTED_GRAY} size={20} strokeWidth={2} />
         </Pressable>
 
         <Pressable

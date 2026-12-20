@@ -7,14 +7,11 @@ import {
   Pressable,
   StatusBar,
 } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Check } from 'lucide-react-native';
+import { Check, Calendar } from 'lucide-react-native';
 
 const GREEN = '#007E3E';
-const GREEN_TINT_OUTER = '#E8F5E9';
-const GREEN_TINT_INNER = '#C8E6C9';
-const TEXT_DARK = '#2B2B2B';
-const TEXT_MUTED = '#787A76';
+const INK_DARK = '#3E3E3E';
+const MUTED_GRAY = '#787A76';
 
 const BRICOLAGE_BOLD_FONT = Platform.select({
   android: 'BricolageGrotesque-Bold',
@@ -27,55 +24,50 @@ const BRICOLAGE_BOLD_WEIGHT = Platform.select<'700' | undefined>({
   default: undefined,
 });
 
-export type VendorAMCVisitScheduledSuccessScreenProps = {
-  onGoBack?: () => void;
+type VendorAMCVisitScheduledSuccessProps = {
+  onBack?: () => void;
+  onGoHome?: () => void;
 };
 
 export default function VendorAMCVisitScheduledSuccessScreen({
-  onGoBack,
-}: VendorAMCVisitScheduledSuccessScreenProps) {
-  const insets = useSafeAreaInsets();
-
+  onBack,
+  onGoHome,
+}: VendorAMCVisitScheduledSuccessProps) {
   return (
-    <View
-      style={[
-        styles.root,
-        {
-          paddingTop: insets.top,
-          paddingBottom: Math.max(insets.bottom + 16, 24),
-        },
-      ]}
-    >
-      <StatusBar barStyle="dark-content" />
+    <View style={styles.root}>
+      <StatusBar barStyle="light-content" />
 
-      {/* Center Success Info */}
-      <View style={styles.centerContainer}>
-        {/* Double Concentric Light Green Halo */}
-        <View style={styles.haloOuter}>
-          <View style={styles.haloInner}>
-            <Check size={40} color={GREEN} strokeWidth={3.6} />
-          </View>
-        </View>
-
-        {/* Title & Subtitle */}
-        <Text style={styles.title}>Visit Schedule Successfully</Text>
-        <Text style={styles.subtitle}>
-          Your visit request has been successfully scheduled.
+      {/* ==================================================================
+          1. SUCCESS SCREEN
+         ================================================================== */
+      <View style={styles.successContainer}>
+        <Check size={48} color="#1F2937" strokeWidth={3} />
+        <Text style={styles.successTitle}>Visit Scheduled Successfully</Text>
+        <Text style={styles.successSubtext}>
+          Your AMC visit has been scheduled. The vendor will confirm shortly.
         </Text>
       </View>
 
-      {/* Bottom Button */}
-      <View style={styles.bottomBar}>
+      {/* ==================================================================
+          2. FOOTER WITH ACTIONS
+         ================================================================== */
+      <View style={styles.footer}>
         <Pressable
+          accessibilityLabel="Go Home"
           accessibilityRole="button"
-          accessibilityLabel="Go Back to Projects"
-          onPress={onGoBack}
-          style={({ pressed }) => [
-            styles.goBackBtn,
-            pressed && styles.goBackBtnPressed,
-          ]}
+          onPress={onGoHome}
+          style={({ pressed }) => [styles.homeBtn, pressed && styles.btnPressed]}
         >
-          <Text style={styles.goBackBtnText}>Go Back to Projects</Text>
+          <Text style={styles.homeBtnText}>Go Home</Text>
+        </Pressable>
+
+        <Pressable
+          accessibilityLabel="Back"
+          accessibilityRole="button"
+          onPress={onBack}
+          style={({ pressed }) => [styles.backBtn, pressed && styles.btnPressed]}
+        >
+          <Text style={styles.backBtnText}>Back</Text>
         </Pressable>
       </View>
     </View>
@@ -85,78 +77,59 @@ export default function VendorAMCVisitScheduledSuccessScreen({
 const styles = StyleSheet.create({
   root: {
     flex: 1,
-    backgroundColor: '#FFFFFF',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingHorizontal: 24,
+    backgroundColor: '#FAFAFA',
   },
-  centerContainer: {
-    flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-    width: '100%',
+  successContainer: {
+    padding: 40,
+    textAlign: 'center',
+    marginTop: 40,
   },
-  haloOuter: {
-    width: 136,
-    height: 136,
-    borderRadius: 68,
-    backgroundColor: GREEN_TINT_OUTER,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  haloInner: {
-    width: 92,
-    height: 92,
-    borderRadius: 46,
-    backgroundColor: GREEN_TINT_INNER,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  title: {
-    marginTop: 26,
-    fontSize: 21,
-    fontWeight: BRICOLAGE_BOLD_WEIGHT,
+  successTitle: {
     fontFamily: BRICOLAGE_BOLD_FONT,
-    color: TEXT_DARK,
-    textAlign: 'center',
-    includeFontPadding: false,
+    fontWeight: BRICOLAGE_BOLD_WEIGHT,
+    fontSize: 20,
+    color: GREEN,
+    marginBottom: 12,
   },
-  subtitle: {
-    marginTop: 8,
-    fontSize: 14,
-    fontWeight: '400',
+  successSubtext: {
     fontFamily: 'Manrope',
-    color: TEXT_MUTED,
-    textAlign: 'center',
-    paddingHorizontal: 28,
-    lineHeight: 20,
+    fontSize: 14,
+    color: MUTED_GRAY,
+    marginBottom: 24,
   },
-  bottomBar: {
-    width: '100%',
-    alignItems: 'center',
+  footer: {
+    paddingHorizontal: 20,
+    paddingBottom: insets.bottom + 20,
+    gap: 12,
+    justifyContent: 'flex-end',
   },
-  goBackBtn: {
+  homeBtn: {
     width: '100%',
-    height: 48,
-    borderRadius: 24,
+    height: 44,
+    borderRadius: 22,
     backgroundColor: GREEN,
     alignItems: 'center',
     justifyContent: 'center',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.08,
-    shadowRadius: 6,
-    elevation: 3,
+    paddingVertical: 8,
   },
-  goBackBtnPressed: {
-    opacity: 0.9,
-    transform: [{ scale: 0.99 }],
-  },
-  goBackBtnText: {
-    fontSize: 16,
-    fontWeight: '700',
+  homeBtnText: {
     fontFamily: 'Manrope',
+    fontWeight: '600',
+    fontSize: 14,
     color: '#FFFFFF',
-    textAlign: 'center',
+  },
+  backBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: '#F4F5F2',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  backBtnText: {
+    fontFamily: 'Manrope',
+    fontSize: 14,
+    color: '#1E7D32',
+    marginLeft: 8,
   },
 });

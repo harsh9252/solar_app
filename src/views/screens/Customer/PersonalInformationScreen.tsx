@@ -24,6 +24,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import AuthImage from '../../components/common/AuthImage';
 import {
   confirmPhoneChange,
+  CustomerAccountType,
   getProfile,
   requestEmailChange,
   requestPhoneChange,
@@ -56,6 +57,7 @@ export type PersonalInformationScreenProps = {
   initialPhone?: string;
   initialAvatarUrl?: string;
   onBack?: () => void;
+  onAvatarChange?: (avatarUrl: string) => void;
   onSave?: (data: {
     name: string;
     email: string;
@@ -70,15 +72,21 @@ export default function PersonalInformationScreen({
   initialPhone = '',
   initialAvatarUrl = '',
   onBack,
+  onAvatarChange,
   onSave,
 }: PersonalInformationScreenProps) {
   const insets = useSafeAreaInsets();
   const { otpLength, user } = useAuth();
+  const userFallbackRef = useRef(user);
+  userFallbackRef.current = user;
   const scrollViewRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const nameInputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
   const emailInputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
   const phoneInputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
   const [androidKeyboardHeight, setAndroidKeyboardHeight] = useState(0);
+  const [accountType, setAccountType] = useState<CustomerAccountType | undefined>(
+    undefined,
+  );
   const [name, setName] = useState(initialName);
   const [email, setEmail] = useState(initialEmail);
   const [phone, setPhone] = useState(initialPhone);
@@ -109,23 +117,25 @@ export default function PersonalInformationScreen({
     setApiError(null);
     try {
       const profile = await getProfile({ forceRefresh });
+      const fallbackUser = userFallbackRef.current;
       const resolvedName =
         profile.fullName ??
         profile.companyName ??
         profile.name ??
         initialName ??
-        user?.name ??
+        fallbackUser?.name ??
         '';
       const resolvedEmail =
         profile.email ??
         profile.businessEmail ??
         initialEmail ??
-        user?.email ??
+        fallbackUser?.email ??
         '';
       const resolvedPhone =
-        profile.phone ?? initialPhone ?? user?.phone ?? '';
+        profile.phone ?? initialPhone ?? fallbackUser?.phone ?? '';
       const resolvedAvatar =
-        profile.avatarUrl ?? initialAvatarUrl ?? user?.avatarUrl ?? '';
+        profile.avatarUrl ?? initialAvatarUrl ?? fallbackUser?.avatarUrl ?? '';
+      setAccountType(profile.accountType ?? profile.profileType ?? undefined);
       setName(resolvedName);
       setEmail(resolvedEmail);
       setPhone(resolvedPhone);
@@ -177,7 +187,11 @@ export default function PersonalInformationScreen({
     if (uploadingAvatar) return;
     setAvatarError('');
     try {
-      const picked = await pickImage({ quality: 0.7 });
+      const picked = await pickImage({
+        quality: 0.7,
+        allowsEditing: true,
+        aspect: [1, 1],
+      });
       if (!picked || picked.length === 0 || !picked[0].uri) {
         return;
       }
@@ -185,12 +199,7 @@ export default function PersonalInformationScreen({
       const res = await uploadAvatar(picked[0]);
       const nextUrl = res?.avatarUrl ?? res?.profile?.avatarUrl ?? picked[0].uri;
       setAvatarUrl(nextUrl);
-      onSave?.({
-        name: name.trim(),
-        email: email.trim(),
-        phone: phone.trim(),
-        avatarUrl: nextUrl,
-      });
+      onAvatarChange?.(nextUrl);
     } catch (error) {
       if (isApiError(error)) {
         setAvatarError(
@@ -249,10 +258,16 @@ export default function PersonalInformationScreen({
 
     try {
       if (nameChanged || (!emailChanged && !phoneChanged)) {
-        await updateProfile({ fullName: trimmedName });
+        await updateProfile(
+          accountType === 'company'
+            ? { companyName: trimmedName }
+            : { fullName: trimmedName },
+        );
+        setLoadedBaseline((prev) => ({ ...prev, name: trimmedName }));
       }
       if (emailChanged && trimmedEmail) {
         await requestEmailChange(trimmedEmail);
+        setLoadedBaseline((prev) => ({ ...prev, email: trimmedEmail }));
       }
       if (phoneChanged) {
         await requestPhoneChange(trimmedPhone);
@@ -276,14 +291,24 @@ export default function PersonalInformationScreen({
       onBack?.();
     } catch (err) {
       const mapped = fieldErrors(err);
-      if (mapped.fullName || mapped.name) {
-        setNameError(mapped.fullName ?? mapped.name);
+      if (mapped.fullName || mapped.full_name || mapped.companyName || mapped.company_name || mapped.name) {
+        setNameError(
+          mapped.fullName ??
+            mapped.full_name ??
+            mapped.companyName ??
+            mapped.company_name ??
+            mapped.name,
+        );
       }
-      if (mapped.email) {
-        setEmailError(mapped.email);
+      if (mapped.email || mapped.businessEmail || mapped.business_email) {
+        setEmailError(
+          mapped.email ?? mapped.businessEmail ?? mapped.business_email,
+        );
       }
-      if (mapped.phone) {
-        setPhoneError(mapped.phone);
+      if (mapped.phone || mapped.phoneNumber || mapped.phone_number) {
+        setPhoneError(
+          mapped.phone ?? mapped.phoneNumber ?? mapped.phone_number,
+        );
       }
       if (isApiError(err)) {
         if (err.status === 429) {
@@ -565,6 +590,7 @@ export default function PersonalInformationScreen({
           <Pressable
             accessibilityLabel="Save Changes"
             accessibilityRole="button"
+            accessibilityState={{ disabled: saving || uploadingAvatar, busy: saving }}
             disabled={saving || uploadingAvatar}
             onPress={handleSave}
             style={({ pressed }) => [
@@ -618,6 +644,9 @@ export default function PersonalInformationScreen({
                 <Text style={styles.otpCancelText}>Cancel</Text>
               </Pressable>
               <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Verify"
+                accessibilityState={{ disabled: confirmingOtp, busy: confirmingOtp }}
                 onPress={handleConfirmPhoneOtp}
                 disabled={confirmingOtp}
                 style={[styles.otpConfirmBtn, confirmingOtp && { opacity: 0.7 }]}

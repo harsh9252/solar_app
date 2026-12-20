@@ -1,8 +1,10 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
+  ActivityIndicator,
   Modal,
   Platform,
   Pressable,
+  RefreshControl,
   ScrollView,
   StatusBar,
   StyleSheet,
@@ -20,6 +22,14 @@ import {
   Trash2,
 } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import StatusBanner from '../../components/common/StatusBanner';
+import {
+  deleteBankAccount,
+  getBankAccounts,
+  getVendorErrorMessage,
+  setPrimaryBankAccount,
+  type VendorBankAccount,
+} from '../../../api/vendor';
 
 import type { BankAccount } from './VendorBankAccountDetailsScreen';
 
@@ -41,15 +51,26 @@ const BRICOLAGE_BOLD_WEIGHT = Platform.select<'700' | undefined>({
 });
 
 export type VendorManageAccountsScreenProps = {
-  accounts: BankAccount[];
+  accounts?: BankAccount[];
   onBack?: () => void;
   onChangeAccounts?: (accounts: BankAccount[]) => void;
   onEditAccount?: (accountId: string) => void;
   onAddAccount?: () => void;
 };
 
+function mapVendorBankAccount(acc: VendorBankAccount): BankAccount {
+  return {
+    id: acc.id,
+    accountNumber: acc.maskedAccountNumber,
+    holderName: acc.holderName,
+    ifsc: acc.ifsc,
+    bankName: acc.bankName,
+    isPrimary: acc.isPrimary,
+  };
+}
+
 export default function VendorManageAccountsScreen({
-  accounts,
+  accounts: externalAccounts,
   onBack,
   onChangeAccounts,
   onEditAccount,
@@ -57,21 +78,62 @@ export default function VendorManageAccountsScreen({
 }: VendorManageAccountsScreenProps) {
   const insets = useSafeAreaInsets();
 
+  const [accounts, setAccounts] = useState<BankAccount[]>(
+    externalAccounts ?? [],
+  );
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [actionLoading, setActionLoading] = useState(false);
+  const [apiError, setApiError] = useState<string | null>(null);
   const [menuAccountId, setMenuAccountId] = useState<string | null>(null);
   const [deleteAccountId, setDeleteAccountId] = useState<string | null>(null);
 
+  const loadAccounts = useCallback(
+    async (isRefresh = false) => {
+      if (isRefresh) setRefreshing(true);
+      else setLoading(true);
+      setApiError(null);
+      try {
+        const list = await getBankAccounts();
+        const mapped = list.map(mapVendorBankAccount);
+        setAccounts(mapped);
+        onChangeAccounts?.(mapped);
+      } catch (err) {
+        setApiError(getVendorErrorMessage(err));
+      } finally {
+        setLoading(false);
+        setRefreshing(false);
+      }
+    },
+    [onChangeAccounts],
+  );
+
+  useEffect(() => {
+    loadAccounts(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const closeMenu = () => setMenuAccountId(null);
 
-  const handleSetPrimary = () => {
-    if (menuAccountId) {
-      onChangeAccounts?.(
-        accounts.map((account) => ({
-          ...account,
-          isPrimary: account.id === menuAccountId,
-        })),
-      );
-    }
+  const handleSetPrimary = async () => {
+    if (!menuAccountId || actionLoading) return;
+    const targetId = menuAccountId;
+    setActionLoading(true);
+    setApiError(null);
     closeMenu();
+    try {
+      await setPrimaryBankAccount(targetId);
+      const next = accounts.map((account) => ({
+        ...account,
+        isPrimary: account.id === targetId,
+      }));
+      setAccounts(next);
+      onChangeAccounts?.(next);
+    } catch (err) {
+      setApiError(getVendorErrorMessage(err));
+    } finally {
+      setActionLoading(false);
+    }
   };
 
   const handleEditDetails = () => {
@@ -86,13 +148,22 @@ export default function VendorManageAccountsScreen({
     setMenuAccountId(null);
   };
 
-  const handleConfirmDelete = () => {
-    if (deleteAccountId) {
-      onChangeAccounts?.(
-        accounts.filter((account) => account.id !== deleteAccountId),
-      );
-    }
+  const handleConfirmDelete = async () => {
+    if (!deleteAccountId || actionLoading) return;
+    const targetId = deleteAccountId;
+    setActionLoading(true);
+    setApiError(null);
     setDeleteAccountId(null);
+    try {
+      await deleteBankAccount(targetId);
+      const next = accounts.filter((account) => account.id !== targetId);
+      setAccounts(next);
+      onChangeAccounts?.(next);
+    } catch (err) {
+      setApiError(getVendorErrorMessage(err));
+    } finally {
+      setActionLoading(false);
+    }
   };
 
   return (
@@ -118,42 +189,73 @@ export default function VendorManageAccountsScreen({
       <ScrollView
         style={styles.scroll}
         contentContainerStyle={styles.scrollContent}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={() => loadAccounts(true)}
+            tintColor={GREEN}
+            colors={[GREEN]}
+          />
+        }
         showsVerticalScrollIndicator={false}
       >
-        {accounts.map((account) => (
-          <View key={account.id} style={styles.accountCard}>
-            <View style={styles.iconBox}>
-              <Landmark size={20} color={AMBER} strokeWidth={2} />
-            </View>
+        {apiError ? (
+          <StatusBanner
+            message={apiError}
+            variant="error"
+            onRetry={() => loadAccounts(false)}
+            onDismiss={() => setApiError(null)}
+          />
+        ) : null}
 
-            <View style={styles.accountCopy}>
-              <Text style={styles.accountNumber} numberOfLines={1}>
-                {account.accountNumber}
-              </Text>
+        {loading && accounts.length === 0 ? (
+          <View style={{ paddingVertical: 40, alignItems: 'center' }}>
+            <ActivityIndicator size="small" color={GREEN} />
+          </View>
+        ) : accounts.length === 0 ? (
+          <View style={{ paddingVertical: 40, alignItems: 'center', gap: 6 }}>
+            <Text style={styles.accountNumber}>No bank accounts linked</Text>
+            <Text style={styles.holderName}>
+              Add a bank account to receive project payouts.
+            </Text>
+          </View>
+        ) : (
+          accounts.map((account) => (
+            <View key={account.id} style={styles.accountCard}>
+              <View style={styles.iconBox}>
+                <Landmark size={20} color={AMBER} strokeWidth={2} />
+              </View>
 
-              <View style={styles.accountMetaRow}>
-                <Text style={styles.holderName} numberOfLines={1}>
-                  {account.holderName}
+              <View style={styles.accountCopy}>
+                <Text style={styles.accountNumber} numberOfLines={1}>
+                  {account.accountNumber}
                 </Text>
 
-                {account.isPrimary ? (
-                  <View style={styles.primaryChip}>
-                    <Text style={styles.primaryChipText}>Primary</Text>
-                  </View>
-                ) : null}
-              </View>
-            </View>
+                <View style={styles.accountMetaRow}>
+                  <Text style={styles.holderName} numberOfLines={1}>
+                    {account.holderName}
+                  </Text>
 
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={`Options for account ${account.accountNumber}`}
-              onPress={() => setMenuAccountId(account.id)}
-              style={({ pressed }) => [styles.moreBtn, pressed && styles.pressed]}
-            >
-              <MoreVertical size={18} color={INK} strokeWidth={2.2} />
-            </Pressable>
-          </View>
-        ))}
+                  {account.isPrimary ? (
+                    <View style={styles.primaryChip}>
+                      <Text style={styles.primaryChipText}>Primary</Text>
+                    </View>
+                  ) : null}
+                </View>
+              </View>
+
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`Options for account ${account.accountNumber}`}
+                disabled={actionLoading}
+                onPress={() => setMenuAccountId(account.id)}
+                style={({ pressed }) => [styles.moreBtn, pressed && styles.pressed]}
+              >
+                <MoreVertical size={18} color={INK} strokeWidth={2.2} />
+              </Pressable>
+            </View>
+          ))
+        )}
       </ScrollView>
 
       {/* ==================================================================

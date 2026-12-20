@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   NativeScrollEvent,
   NativeSyntheticEvent,
@@ -11,6 +11,7 @@ import {
 } from 'react-native';
 import { ArrowRight } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import StatusBanner from '../../../components/common/StatusBanner';
 import {
   POST_REQUIREMENT_HEADER_BOTTOM,
   POST_REQUIREMENT_HEADER_TITLE,
@@ -19,6 +20,8 @@ import {
   POST_REQUIREMENT_PROGRESS_TRACK,
   PostRequirementBackButton,
 } from './postRequirementShared';
+import { useSettings } from '../../../../controllers/SettingsContext';
+import { formatINR } from '../../../../utils/format';
 
 const MUTED = '#9A9A9A';
 const PAGE = 20;
@@ -42,6 +45,9 @@ type CapacityScreenProps = {
   stepText?: string;
   initialOption?: CapacityOption;
   initialCapacity?: number;
+  externalError?: string | null;
+  onDismissError?: () => void;
+  onDraftChange?: (selection: CapacitySelection) => void;
   onBack?: () => void;
   onContinue?: (selection: CapacitySelection) => void;
   onNext?: (capacity: number) => void;
@@ -101,6 +107,9 @@ export default function CapacityScreen({
   stepText = 'Step 2 of 4',
   initialOption = 'known',
   initialCapacity = 3,
+  externalError,
+  onDismissError,
+  onDraftChange,
   onBack,
   onContinue,
   onNext,
@@ -108,12 +117,27 @@ export default function CapacityScreen({
   const resolvedUnit =
     unit ?? (sectionTitle.toLowerCase().includes('battery') ? 'kWh' : 'kWp');
   const insets = useSafeAreaInsets();
+  const { capacity_estimation_fee } = useSettings();
   const wheelRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const [option, setOption] = useState<CapacityOption>(initialOption);
   const [capacity, setCapacity] = useState(initialCapacity);
 
+  useEffect(() => {
+    setOption(initialOption);
+  }, [initialOption]);
+
+  useEffect(() => {
+    setCapacity(initialCapacity);
+  }, [initialCapacity]);
+
+  const selectOption = (nextOpt: CapacityOption) => {
+    setOption(nextOpt);
+    onDraftChange?.({ option: nextOpt, capacity });
+  };
+
   const selectCapacity = (value: number) => {
     setCapacity(value);
+    onDraftChange?.({ option, capacity: value });
     wheelRef.current?.scrollTo({
       y: CAPACITIES.indexOf(value) * ITEM_HEIGHT,
       animated: true,
@@ -127,6 +151,7 @@ export default function CapacityScreen({
     const next = CAPACITIES[Math.min(Math.max(index, 0), CAPACITIES.length - 1)];
     if (next !== capacity) {
       setCapacity(next);
+      onDraftChange?.({ option, capacity: next });
     }
   };
 
@@ -160,23 +185,44 @@ export default function CapacityScreen({
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
       >
+        {externalError ? (
+          <StatusBanner
+            message={externalError}
+            variant="error"
+            onDismiss={onDismissError}
+            style={{ marginBottom: 12 }}
+          />
+        ) : null}
+
         <Text style={styles.heading}>Do you know the capacity you need?</Text>
 
         <View style={styles.optionGroup}>
           <OptionCard
             title="I don't know"
             subtitle="Upload 3-6 months bills."
-            badge="FEE APPLIES"
+            badge={
+              capacity_estimation_fee !== null
+                ? `FEE ${formatINR(capacity_estimation_fee)}`
+                : 'FEE APPLIES'
+            }
             selected={option === 'unknown'}
-            onPress={() => setOption('unknown')}
+            onPress={() => selectOption('unknown')}
           />
           <OptionCard
             title="I know it"
             subtitle={`Enter ${resolvedUnit} & location`}
             selected={option === 'known'}
-            onPress={() => setOption('known')}
+            onPress={() => selectOption('known')}
           />
         </View>
+
+        {option === 'unknown' && capacity_estimation_fee !== null ? (
+          <StatusBanner
+            message={`${formatINR(capacity_estimation_fee)} will be charged for capacity estimation (fee status: pending).`}
+            variant="info"
+            style={{ marginBottom: 16 }}
+          />
+        ) : null}
 
         {option === 'known' && (
           <>

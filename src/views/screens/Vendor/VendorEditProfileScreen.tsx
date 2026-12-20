@@ -1,5 +1,7 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
+  ActivityIndicator,
+  Alert,
   Image,
   Platform,
   Pressable,
@@ -9,7 +11,6 @@ import {
   Text,
   View,
 } from 'react-native';
-import { errorCodes, isErrorWithCode, pick, types } from '@react-native-documents/picker';
 import {
   ArrowLeft,
   BatteryCharging,
@@ -24,6 +25,24 @@ import {
   Wind,
 } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import AuthImage from '../../components/common/AuthImage';
+import StatusBanner from '../../components/common/StatusBanner';
+import {
+  getVendorErrorMessage,
+  getVendorProfile,
+  getVendorStatus,
+  KYC_ALLOWED_MIME_TYPES,
+  KYC_MAX_BYTES,
+  updateVendorProfile,
+  uploadKycDocument,
+} from '../../../api/vendor';
+import {
+  pickCamera,
+  pickDocument,
+  pickImage,
+  type PickedFile as UploadPickedFile,
+  validateFile,
+} from '../../../api/upload';
 
 const GREEN = '#007E3E';
 const INK_DARK = '#141414';
@@ -41,7 +60,7 @@ const BRICOLAGE_BOLD_WEIGHT = Platform.select<'700' | undefined>({
   default: undefined,
 });
 
-type PickedFile = { name: string; uri?: string | null };
+type PickedFile = { id?: string; name: string; uri?: string | null };
 
 type ServiceKey =
   | 'rooftop_solar'
@@ -77,41 +96,262 @@ export default function VendorEditProfileScreen({
 }: VendorEditProfileScreenProps) {
   const insets = useSafeAreaInsets();
 
+  const [logoUri, setLogoUri] = useState<string | null>(null);
   const [certificate, setCertificate] = useState<PickedFile | null>(null);
   const [photos, setPhotos] = useState<PickedFile[]>([]);
   const [selectedServices, setSelectedServices] = useState<ServiceKey[]>([
     'battery_storage',
   ]);
+  const [loading, setLoading] = useState(true);
+  const [uploadingTarget, setUploadingTarget] = useState<
+    'logo' | 'certificate' | 'photos' | null
+  >(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [apiError, setApiError] = useState<string | null>(null);
   const [errors, setErrors] = useState<{
     certificate?: string;
     photos?: string;
     services?: string;
   }>({});
 
-  const pickFiles = async (
-    fileTypes: string[],
-    allowMultiSelection: boolean,
-    onPicked: (files: PickedFile[]) => void,
-  ) => {
+  const loadProfileData = useCallback(async () => {
+    setLoading(true);
+    setApiError(null);
     try {
-      const results = await pick({
-        allowMultiSelection,
-        type: fileTypes,
-      });
-      const picked = results
-        .filter(Boolean)
-        .map((file) => ({
-          name: file?.name ?? 'File',
-          uri: file?.uri,
-        }));
-      if (picked.length > 0) {
-        onPicked(picked);
+      const [profile, status] = await Promise.all([
+        getVendorProfile(),
+        getVendorStatus().catch(() => null),
+      ]);
+
+      if (profile.logoUrl) {
+        setLogoUri(profile.logoUrl);
+      } else {
+        const logoDoc = status?.documents.find(d => d.type === 'logo');
+        if (logoDoc?.url) setLogoUri(logoDoc.url);
+      }
+
+      if (profile.systems && profile.systems.length > 0) {
+        const validKeys = new Set(SERVICES.map(s => s.key));
+        const mapped = profile.systems
+          .map(s => s.replace(/-/g, '_') as ServiceKey)
+          .filter(s => validKeys.has(s));
+        if (mapped.length > 0) {
+          setSelectedServices(mapped);
+        }
+      }
+
+      if (profile.gallery && profile.gallery.length > 0) {
+        setPhotos(
+          profile.gallery.map((g, idx) => ({
+            id: g.id,
+            name: g.name ?? `Photo_${idx + 1}.jpg`,
+            uri: g.url,
+          })),
+        );
+      } else if (status) {
+        const photoDocs = status.documents.filter(d => d.type === 'project_image');
+        if (photoDocs.length > 0) {
+          setPhotos(
+            photoDocs.map(d => ({ id: d.id, name: d.name, uri: d.url ?? null })),
+          );
+        }
+      }
+
+      if (status) {
+        const certDoc = status.documents.find(d => d.type === 'certification');
+        if (certDoc) {
+          setCertificate({
+            id: certDoc.id,
+            name: certDoc.name,
+            uri: certDoc.url ?? null,
+          });
+        }
       }
     } catch (err) {
-      if (isErrorWithCode(err) && err.code === errorCodes.OPERATION_CANCELED) {
-        return;
-      }
+      setApiError(getVendorErrorMessage(err));
+    } finally {
+      setLoading(false);
     }
+  }, []);
+
+  useEffect(() => {
+    loadProfileData();
+  }, [loadProfileData]);
+
+  const handleUploadLogo = async (file: UploadPickedFile) => {
+    const validation = validateFile(file, {
+      maxSizeBytes: 2 * 1024 * 1024,
+      allowedTypes: ['image/jpeg', 'image/jpg', 'image/png'],
+    });
+    if (!validation.valid) {
+      setApiError(validation.error || 'Logo must be JPG or PNG up to 2MB.');
+      return;
+    }
+    setUploadingTarget('logo');
+    setApiError(null);
+    try {
+      const doc = await uploadKycDocument('logo', file);
+      setLogoUri(doc.url || file.uri);
+    } catch (err) {
+      setApiError(getVendorErrorMessage(err));
+    } finally {
+      setUploadingTarget(null);
+    }
+  };
+
+  const handlePickLogo = () => {
+    if (uploadingTarget || submitting) return;
+    Alert.alert('Company Logo', 'Choose upload source', [
+      {
+        text: 'Camera',
+        onPress: () => {
+          pickCamera()
+            .then(files => {
+              if (files[0]) handleUploadLogo(files[0]);
+            })
+            .catch(err => setApiError(getVendorErrorMessage(err)));
+        },
+      },
+      {
+        text: 'Photo Gallery',
+        onPress: () => {
+          pickImage()
+            .then(files => {
+              if (files[0]) handleUploadLogo(files[0]);
+            })
+            .catch(err => setApiError(getVendorErrorMessage(err)));
+        },
+      },
+      { text: 'Cancel', style: 'cancel' },
+    ]);
+  };
+
+  const handleUploadCertificate = async (file: UploadPickedFile) => {
+    const validation = validateFile(file, {
+      maxSizeBytes: KYC_MAX_BYTES,
+      allowedTypes: KYC_ALLOWED_MIME_TYPES,
+    });
+    if (!validation.valid) {
+      setErrors(prev => ({
+        ...prev,
+        certificate: validation.error || 'Only PDF, JPG, PNG up to 10MB allowed.',
+      }));
+      return;
+    }
+    setUploadingTarget('certificate');
+    setApiError(null);
+    setErrors(prev => ({ ...prev, certificate: undefined }));
+    try {
+      const doc = await uploadKycDocument('certification', file);
+      setCertificate({
+        id: doc.id,
+        name: doc.name || file.name,
+        uri: doc.url || file.uri,
+      });
+    } catch (err) {
+      setErrors(prev => ({ ...prev, certificate: getVendorErrorMessage(err) }));
+    } finally {
+      setUploadingTarget(null);
+    }
+  };
+
+  const handlePickCertificate = () => {
+    if (uploadingTarget || submitting) return;
+    Alert.alert('Industry Certification', 'Choose upload source', [
+      {
+        text: 'Camera (Scan)',
+        onPress: () => {
+          pickCamera()
+            .then(files => {
+              if (files[0]) handleUploadCertificate(files[0]);
+            })
+            .catch(err => setApiError(getVendorErrorMessage(err)));
+        },
+      },
+      {
+        text: 'Photo Gallery',
+        onPress: () => {
+          pickImage()
+            .then(files => {
+              if (files[0]) handleUploadCertificate(files[0]);
+            })
+            .catch(err => setApiError(getVendorErrorMessage(err)));
+        },
+      },
+      {
+        text: 'PDF / Files',
+        onPress: () => {
+          pickDocument({ allowMultiple: false })
+            .then(files => {
+              if (files[0]) handleUploadCertificate(files[0]);
+            })
+            .catch(err => setApiError(getVendorErrorMessage(err)));
+        },
+      },
+      { text: 'Cancel', style: 'cancel' },
+    ]);
+  };
+
+  const handleUploadPhotos = async (files: UploadPickedFile[]) => {
+    setUploadingTarget('photos');
+    setApiError(null);
+    setErrors(prev => ({ ...prev, photos: undefined }));
+    try {
+      const uploaded: PickedFile[] = [];
+      for (const file of files) {
+        const validation = validateFile(file, {
+          maxSizeBytes: KYC_MAX_BYTES,
+          allowedTypes: ['image/jpeg', 'image/jpg', 'image/png'],
+        });
+        if (!validation.valid) {
+          setErrors(prev => ({
+            ...prev,
+            photos: validation.error || 'Only JPG/PNG photos up to 10MB allowed.',
+          }));
+          continue;
+        }
+        const doc = await uploadKycDocument('project_image', file);
+        uploaded.push({
+          id: doc.id,
+          name: doc.name || file.name,
+          uri: doc.url || file.uri,
+        });
+      }
+      if (uploaded.length > 0) {
+        setPhotos(prev => [...prev, ...uploaded]);
+      }
+    } catch (err) {
+      setErrors(prev => ({ ...prev, photos: getVendorErrorMessage(err) }));
+    } finally {
+      setUploadingTarget(null);
+    }
+  };
+
+  const handlePickPhotos = () => {
+    if (uploadingTarget || submitting) return;
+    Alert.alert('Installation Photo', 'Choose upload source', [
+      {
+        text: 'Camera',
+        onPress: () => {
+          pickCamera()
+            .then(files => {
+              if (files.length > 0) handleUploadPhotos(files);
+            })
+            .catch(err => setApiError(getVendorErrorMessage(err)));
+        },
+      },
+      {
+        text: 'Photo Gallery',
+        onPress: () => {
+          pickImage({ allowMultiple: true })
+            .then(files => {
+              if (files.length > 0) handleUploadPhotos(files);
+            })
+            .catch(err => setApiError(getVendorErrorMessage(err)));
+        },
+      },
+      { text: 'Cancel', style: 'cancel' },
+    ]);
   };
 
   const toggleService = (key: ServiceKey) => {
@@ -126,7 +366,8 @@ export default function VendorEditProfileScreen({
     });
   };
 
-  const handleSave = () => {
+  const handleSave = async () => {
+    if (submitting || uploadingTarget || loading) return;
     const nextErrors: {
       certificate?: string;
       photos?: string;
@@ -146,7 +387,20 @@ export default function VendorEditProfileScreen({
       return;
     }
     setErrors({});
-    onSave?.();
+    setApiError(null);
+    setSubmitting(true);
+    try {
+      await updateVendorProfile({
+        systems: selectedServices,
+        gallery: photos.map(p => p.uri).filter((u): u is string => Boolean(u)),
+        ...(logoUri ? { logoUrl: logoUri } : {}),
+      });
+      onSave?.();
+    } catch (err) {
+      setApiError(getVendorErrorMessage(err));
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -174,159 +428,201 @@ export default function VendorEditProfileScreen({
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
       >
-        {/* ==================================================================
-            2. PROFILE PHOTO
-           ================================================================== */}
-        <View style={styles.avatarWrap}>
-          <View style={styles.avatarCircle}>
-            <Image
-              source={require('../../assets/brand-leaf-logo.png')}
-              style={styles.avatarImage}
-              resizeMode="contain"
-            />
-          </View>
-
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Change profile photo"
-            hitSlop={8}
-            style={({ pressed }) => [styles.cameraBadge, pressed && styles.pressed]}
-          >
-            <Camera size={13} color={INK_DARK} strokeWidth={2} />
-          </Pressable>
-        </View>
-
-        {/* ==================================================================
-            3. INDUSTRY CERTIFICATIONS
-           ================================================================== */}
-        <Text style={styles.sectionLabel}>Industry Certifications</Text>
-
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Upload industry certificate"
-          onPress={() =>
-            pickFiles([types.pdf, types.images], false, (picked) => {
-              setCertificate(picked[0]);
-              setErrors((prev) => ({ ...prev, certificate: undefined }));
-            })
-          }
-          style={({ pressed }) => [
-            styles.certCard,
-            errors.certificate && styles.frameError,
-            pressed && styles.certCardPressed,
-          ]}
-        >
-          {certificate?.uri ? (
-            <Image
-              source={{ uri: certificate.uri }}
-              style={styles.certPreviewImage}
-              resizeMode="cover"
-            />
-          ) : null}
-
-          <View style={styles.uploadIconCircle}>
-            <Upload size={16} color={GREEN} strokeWidth={2.2} />
-          </View>
-
-          {certificate ? (
-            <Text style={styles.certFileText} numberOfLines={1}>
-              {certificate.name}
-            </Text>
-          ) : null}
-
-          <Text style={styles.certHint}>Supports PDF, JPG, PNG up to 10MB</Text>
-        </Pressable>
-        {errors.certificate ? (
-          <Text style={styles.errorText}>{errors.certificate}</Text>
+        {apiError ? (
+          <StatusBanner
+            message={apiError}
+            variant="error"
+            onRetry={loading ? loadProfileData : undefined}
+            onDismiss={() => setApiError(null)}
+          />
         ) : null}
 
-        {/* ==================================================================
-            4. PREVIOUS INSTALLATIONS & WORK (PHOTOS)
-           ================================================================== */}
-        <Text style={styles.sectionLabel}>Previous Installations &amp; Work</Text>
+        {loading ? (
+          <View style={{ paddingVertical: 40, alignItems: 'center' }}>
+            <ActivityIndicator size="small" color={GREEN} />
+          </View>
+        ) : (
+          <>
+            {/* ==================================================================
+                2. PROFILE PHOTO
+               ================================================================== */}
+            <View style={styles.avatarWrap}>
+              <View style={styles.avatarCircle}>
+                {uploadingTarget === 'logo' ? (
+                  <ActivityIndicator size="small" color={GREEN} />
+                ) : logoUri ? (
+                  <AuthImage
+                    source={{ uri: logoUri }}
+                    style={{ width: '100%', height: '100%' }}
+                    resizeMode="cover"
+                  />
+                ) : (
+                  <Image
+                    source={require('../../assets/brand-leaf-logo.png')}
+                    style={styles.avatarImage}
+                    resizeMode="contain"
+                  />
+                )}
+              </View>
 
-        <View style={styles.photoRow}>
-          {photos.map((photo, index) => (
-            <View key={`${photo.name}-${index}`} style={styles.photoTile}>
-              {photo.uri ? (
-                <Image source={{ uri: photo.uri }} style={styles.photoImage} />
-              ) : (
-                <ImageIcon size={20} color={MUTED_GRAY} strokeWidth={2} />
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Change profile photo"
+                disabled={uploadingTarget === 'logo'}
+                onPress={handlePickLogo}
+                hitSlop={8}
+                style={({ pressed }) => [styles.cameraBadge, pressed && styles.pressed]}
+              >
+                <Camera size={13} color={INK_DARK} strokeWidth={2} />
+              </Pressable>
+            </View>
+
+            {/* ==================================================================
+                3. INDUSTRY CERTIFICATIONS
+               ================================================================== */}
+            <Text style={styles.sectionLabel}>Industry Certifications</Text>
+
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Upload industry certificate"
+              disabled={uploadingTarget === 'certificate'}
+              onPress={handlePickCertificate}
+              style={({ pressed }) => [
+                styles.certCard,
+                errors.certificate && styles.frameError,
+                pressed && styles.certCardPressed,
+              ]}
+            >
+              {certificate?.uri ? (
+                <AuthImage
+                  source={{ uri: certificate.uri }}
+                  style={styles.certPreviewImage}
+                  resizeMode="cover"
+                />
+              ) : null}
+
+              <View style={styles.uploadIconCircle}>
+                {uploadingTarget === 'certificate' ? (
+                  <ActivityIndicator size="small" color={GREEN} />
+                ) : (
+                  <Upload size={16} color={GREEN} strokeWidth={2.2} />
+                )}
+              </View>
+
+              {certificate ? (
+                <Text style={styles.certFileText} numberOfLines={1}>
+                  {certificate.name}
+                </Text>
+              ) : null}
+
+              <Text style={styles.certHint}>
+                {uploadingTarget === 'certificate'
+                  ? 'Uploading...'
+                  : 'Supports PDF, JPG, PNG up to 10MB'}
+              </Text>
+            </Pressable>
+            {errors.certificate ? (
+              <Text style={styles.errorText}>{errors.certificate}</Text>
+            ) : null}
+
+            {/* ==================================================================
+                4. PREVIOUS INSTALLATIONS & WORK (PHOTOS)
+               ================================================================== */}
+            <Text style={styles.sectionLabel}>Previous Installations &amp; Work</Text>
+
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.photoRow}
+            >
+              {photos.map((photo, index) => (
+                <View key={`${photo.id ?? photo.name}-${index}`} style={styles.photoTile}>
+                  {photo.uri ? (
+                    <AuthImage source={{ uri: photo.uri }} style={styles.photoImage} />
+                  ) : (
+                    <ImageIcon size={20} color={MUTED_GRAY} strokeWidth={2} />
+                  )}
+                </View>
+              ))}
+
+              {photos.length === 0 ? (
+                <View style={styles.photoTile}>
+                  <ImageIcon size={20} color="#9E9E9E" strokeWidth={2} />
+                </View>
+              ) : null}
+
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Add installation photo"
+                disabled={uploadingTarget === 'photos'}
+                onPress={handlePickPhotos}
+                style={({ pressed }) => [
+                  styles.addPhotoTile,
+                  errors.photos && styles.frameError,
+                  pressed && styles.pressed,
+                ]}
+              >
+                {uploadingTarget === 'photos' ? (
+                  <ActivityIndicator size="small" color={GREEN} />
+                ) : (
+                  <>
+                    <Plus size={16} color={GREEN} strokeWidth={2.4} />
+                    <Text style={styles.addPhotoText}>Add Photo</Text>
+                  </>
+                )}
+              </Pressable>
+            </ScrollView>
+            {errors.photos ? (
+              <Text style={styles.errorText}>{errors.photos}</Text>
+            ) : null}
+
+            {/* ==================================================================
+                5. SERVICES / SYSTEMS WORKED ON
+               ================================================================== */}
+            <Text style={styles.sectionLabel}>Previous Installations &amp; Work</Text>
+
+            <View style={styles.chipWrap}>
+              {[SERVICES.slice(0, 2), SERVICES.slice(2, 4), SERVICES.slice(4, 5), SERVICES.slice(5)].map(
+                (row, rowIndex) => (
+                  <View key={`row-${rowIndex}`} style={styles.chipRow}>
+                    {row.map((service) => {
+                      const Icon = service.icon;
+                      const selected = selectedServices.includes(service.key);
+                      return (
+                        <Pressable
+                          key={service.key}
+                          accessibilityRole="button"
+                          accessibilityState={{ selected }}
+                          accessibilityLabel={service.label}
+                          onPress={() => toggleService(service.key)}
+                          style={({ pressed }) => [
+                            styles.chip,
+                            selected && styles.chipSelected,
+                            pressed && styles.pressed,
+                          ]}
+                        >
+                          <Icon
+                            size={16}
+                            color={selected ? GREEN : MUTED_GRAY}
+                            strokeWidth={2}
+                          />
+                          <Text
+                            style={[styles.chipText, selected && styles.chipTextSelected]}
+                          >
+                            {service.label}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                ),
               )}
             </View>
-          ))}
-
-          {photos.length === 0 ? (
-            <View style={styles.photoTile}>
-              <ImageIcon size={20} color="#9E9E9E" strokeWidth={2} />
-            </View>
-          ) : null}
-
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Add installation photo"
-            onPress={() =>
-              pickFiles([types.images], true, (picked) => {
-                setPhotos((prev) => [...prev, ...picked]);
-                setErrors((prev) => ({ ...prev, photos: undefined }));
-              })
-            }
-            style={({ pressed }) => [
-              styles.addPhotoTile,
-              errors.photos && styles.frameError,
-              pressed && styles.pressed,
-            ]}
-          >
-            <Plus size={16} color={GREEN} strokeWidth={2.4} />
-            <Text style={styles.addPhotoText}>Add Photo</Text>
-          </Pressable>
-        </View>
-        {errors.photos ? (
-          <Text style={styles.errorText}>{errors.photos}</Text>
-        ) : null}
-
-        {/* ==================================================================
-            5. SERVICES / SYSTEMS WORKED ON
-           ================================================================== */}
-        <Text style={styles.sectionLabel}>Previous Installations &amp; Work</Text>
-
-        <View style={styles.chipWrap}>
-          {[SERVICES.slice(0, 2), SERVICES.slice(2, 4), SERVICES.slice(4, 5), SERVICES.slice(5)].map(
-            (row, rowIndex) => (
-              <View key={`row-${rowIndex}`} style={styles.chipRow}>
-                {row.map((service) => {
-                  const Icon = service.icon;
-                  const selected = selectedServices.includes(service.key);
-                  return (
-                    <Pressable
-                      key={service.key}
-                      accessibilityRole="button"
-                      accessibilityState={{ selected }}
-                      accessibilityLabel={service.label}
-                      onPress={() => toggleService(service.key)}
-                      style={({ pressed }) => [
-                        styles.chip,
-                        selected && styles.chipSelected,
-                        pressed && styles.pressed,
-                      ]}
-                    >
-                      <Icon
-                        size={16}
-                        color={selected ? GREEN : MUTED_GRAY}
-                        strokeWidth={2}
-                      />
-                      <Text
-                        style={[styles.chipText, selected && styles.chipTextSelected]}
-                      >
-                        {service.label}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
-              </View>
-            ),
-          )}
-        </View>
+            {errors.services ? (
+              <Text style={styles.errorText}>{errors.services}</Text>
+            ) : null}
+          </>
+        )}
       </ScrollView>
 
       {/* ==================================================================
@@ -336,10 +632,23 @@ export default function VendorEditProfileScreen({
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Save changes"
+          accessibilityState={{
+            disabled: submitting || loading || Boolean(uploadingTarget),
+            busy: submitting,
+          }}
+          disabled={submitting || loading || Boolean(uploadingTarget)}
           onPress={handleSave}
-          style={({ pressed }) => [styles.saveBtn, pressed && styles.pressed]}
+          style={({ pressed }) => [
+            styles.saveBtn,
+            (submitting || loading || Boolean(uploadingTarget)) && { opacity: 0.7 },
+            pressed && !submitting && styles.pressed,
+          ]}
         >
-          <Text style={styles.saveBtnText}>Save Changes</Text>
+          {submitting ? (
+            <ActivityIndicator size="small" color="#FFFFFF" />
+          ) : (
+            <Text style={styles.saveBtnText}>Save Changes</Text>
+          )}
         </Pressable>
       </View>
     </View>

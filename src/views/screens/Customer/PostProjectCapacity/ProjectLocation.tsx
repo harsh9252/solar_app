@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   KeyboardAvoidingView,
   Platform,
@@ -12,11 +12,14 @@ import {
 } from 'react-native';
 import {
   ArrowRight,
+  ChevronDown,
   ChevronRight,
   LocateFixed,
 } from 'lucide-react-native';
 import Svg, { Circle, Path, Rect } from 'react-native-svg';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import LocationPickerModal from '../../../components/common/LocationPickerModal';
+import StatusBanner from '../../../components/common/StatusBanner';
 import {
   BRICOLAGE_BOLD_FONT,
   BRICOLAGE_BOLD_WEIGHT,
@@ -92,23 +95,57 @@ function MapPreview() {
 export type ProjectLocationSelection = {
   mode: 'current' | 'manual';
   query: string;
+  state: string;
+  city: string;
+  area: string;
+  pincode: string;
 };
 
 type ProjectLocationProps = {
   headerTitle?: string;
+  initialLocation?: Partial<ProjectLocationSelection>;
+  externalErrors?: {
+    state?: string;
+    city?: string;
+    area?: string;
+    pincode?: string;
+  };
+  bannerMessage?: string | null;
+  onDismissBanner?: () => void;
+  onDraftChange?: (selection: ProjectLocationSelection) => void;
   onBack?: () => void;
   onContinue?: (selection: ProjectLocationSelection) => void;
 };
 
 export default function ProjectLocation({
   headerTitle = 'Post Requirement',
+  initialLocation,
+  externalErrors,
+  bannerMessage,
+  onDismissBanner,
+  onDraftChange,
   onBack,
   onContinue,
 }: ProjectLocationProps) {
   const insets = useSafeAreaInsets();
   const searchInputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
-  const [useCurrent, setUseCurrent] = useState(false);
-  const [query, setQuery] = useState('');
+  const pincodeInputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
+  const [useCurrent, setUseCurrent] = useState(
+    initialLocation?.mode === 'current',
+  );
+  const [stateName, setStateName] = useState(initialLocation?.state ?? '');
+  const [cityName, setCityName] = useState(initialLocation?.city ?? '');
+  const [query, setQuery] = useState(
+    initialLocation?.area ?? initialLocation?.query ?? '',
+  );
+  const [pincode, setPincode] = useState(initialLocation?.pincode ?? '');
+  const [pickerMode, setPickerMode] = useState<'state' | 'city' | null>(null);
+  const [errors, setErrors] = useState<{
+    state?: string;
+    city?: string;
+    area?: string;
+    pincode?: string;
+  }>({});
   const [searchFocused, setSearchFocused] = useState(false);
   const {
     scrollRef,
@@ -117,9 +154,64 @@ export default function ProjectLocation({
     scheduleScrollToBottom,
   } = useKeyboardBottomScroll();
 
+  useEffect(() => {
+    if (!initialLocation) return;
+    setUseCurrent(initialLocation.mode === 'current');
+    setStateName(initialLocation.state ?? '');
+    setCityName(initialLocation.city ?? '');
+    setQuery(initialLocation.area ?? initialLocation.query ?? '');
+    setPincode(initialLocation.pincode ?? '');
+  }, [initialLocation]);
+
+  useEffect(() => {
+    if (externalErrors) {
+      setErrors(externalErrors);
+    }
+  }, [externalErrors]);
+
+  const emitDraft = (overrides?: Partial<ProjectLocationSelection>) => {
+    onDraftChange?.({
+      mode: overrides?.mode ?? (useCurrent ? 'current' : 'manual'),
+      state: overrides?.state ?? stateName,
+      city: overrides?.city ?? cityName,
+      area: overrides?.area ?? query,
+      query: overrides?.query ?? query,
+      pincode: overrides?.pincode ?? pincode,
+    });
+  };
+
   const handleCurrentLocation = () => {
     setUseCurrent(true);
-    setQuery('');
+    emitDraft({ mode: 'current' });
+  };
+
+  const handleContinue = () => {
+    const nextErrors: {
+      state?: string;
+      city?: string;
+      area?: string;
+      pincode?: string;
+    } = {};
+    if (!stateName.trim()) {
+      nextErrors.state = 'Please select a state';
+    }
+    if (!cityName.trim()) {
+      nextErrors.city = 'Please select a city';
+    }
+    if (pincode.trim() && !/^\d{6}$/.test(pincode.trim())) {
+      nextErrors.pincode = 'Enter a valid 6-digit pincode';
+    }
+    setErrors(nextErrors);
+    if (Object.keys(nextErrors).length > 0) return;
+
+    onContinue?.({
+      mode: useCurrent ? 'current' : 'manual',
+      query: query.trim(),
+      state: stateName.trim(),
+      city: cityName.trim(),
+      area: query.trim(),
+      pincode: pincode.trim(),
+    });
   };
 
   return (
@@ -160,6 +252,15 @@ export default function ProjectLocation({
         keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
       >
+        {bannerMessage ? (
+          <StatusBanner
+            message={bannerMessage}
+            variant="error"
+            onDismiss={onDismissBanner}
+            style={{ marginBottom: 12 }}
+          />
+        ) : null}
+
         <Text style={styles.heading}>Where is your project located?</Text>
 
         <MapPreview />
@@ -187,12 +288,69 @@ export default function ProjectLocation({
           <View style={styles.dividerLine} />
         </View>
 
+        <View style={styles.pickerRow}>
+          <View style={styles.pickerCol}>
+            <Text style={styles.fieldLabel}>STATE</Text>
+            <Pressable
+              accessibilityLabel="Select state"
+              accessibilityRole="button"
+              onPress={() => setPickerMode('state')}
+              style={[
+                styles.pickerButton,
+                !!errors.state && styles.inputErrorBorder,
+              ]}
+            >
+              <Text
+                numberOfLines={1}
+                style={[
+                  styles.pickerText,
+                  !stateName && styles.pickerPlaceholder,
+                ]}
+              >
+                {stateName || 'Select State'}
+              </Text>
+              <ChevronDown size={16} color={MUTED} strokeWidth={2} />
+            </Pressable>
+            {errors.state ? (
+              <Text style={styles.errorText}>{errors.state}</Text>
+            ) : null}
+          </View>
+
+          <View style={styles.pickerCol}>
+            <Text style={styles.fieldLabel}>CITY</Text>
+            <Pressable
+              accessibilityLabel="Select city"
+              accessibilityRole="button"
+              onPress={() => setPickerMode('city')}
+              style={[
+                styles.pickerButton,
+                !!errors.city && styles.inputErrorBorder,
+              ]}
+            >
+              <Text
+                numberOfLines={1}
+                style={[
+                  styles.pickerText,
+                  !cityName && styles.pickerPlaceholder,
+                ]}
+              >
+                {cityName || 'Select City'}
+              </Text>
+              <ChevronDown size={16} color={MUTED} strokeWidth={2} />
+            </Pressable>
+            {errors.city ? (
+              <Text style={styles.errorText}>{errors.city}</Text>
+            ) : null}
+          </View>
+        </View>
+
         <Pressable
           accessibilityLabel="Search for your area, street or city"
           onPress={() => searchInputRef.current?.focus()}
           style={[
             styles.searchField,
             searchFocused && styles.searchFieldFocused,
+            !!errors.area && styles.inputErrorBorder,
           ]}
         >
           <Svg width={20} height={20} viewBox="0 0 20 20" fill="none">
@@ -213,7 +371,7 @@ export default function ProjectLocation({
           </Svg>
           <TextInput
             ref={searchInputRef}
-            accessibilityLabel="Search for your area, street or city"
+            accessibilityLabel="Area or address"
             autoComplete="off"
             importantForAutofill="no"
             onBlur={() => setSearchFocused(false)}
@@ -222,19 +380,75 @@ export default function ProjectLocation({
               if (text) {
                 setUseCurrent(false);
               }
+              setErrors(prev => ({ ...prev, area: undefined }));
+              emitDraft({ area: text, query: text, mode: text ? 'manual' : undefined });
             }}
             onFocus={() => {
               setSearchFocused(true);
               scheduleScrollToBottom();
             }}
-            placeholder="Search for your area, street or city..."
+            placeholder="Area, street or landmark (optional)"
             placeholderTextColor="#787A76"
             style={styles.searchInput}
             underlineColorAndroid="transparent"
             value={query}
           />
         </Pressable>
+        {errors.area ? <Text style={styles.errorTextCenter}>{errors.area}</Text> : null}
+
+        <Pressable
+          accessibilityLabel="Pincode"
+          onPress={() => pincodeInputRef.current?.focus()}
+          style={[
+            styles.pincodeField,
+            !!errors.pincode && styles.inputErrorBorder,
+          ]}
+        >
+          <TextInput
+            ref={pincodeInputRef}
+            accessibilityLabel="Pincode"
+            keyboardType="number-pad"
+            maxLength={6}
+            onChangeText={text => {
+              const digits = text.replace(/\D/g, '').slice(0, 6);
+              setPincode(digits);
+              setErrors(prev => ({ ...prev, pincode: undefined }));
+              emitDraft({ pincode: digits });
+            }}
+            onFocus={() => scheduleScrollToBottom()}
+            placeholder="Pincode (optional, 6 digits)"
+            placeholderTextColor="#787A76"
+            style={styles.searchInput}
+            underlineColorAndroid="transparent"
+            value={pincode}
+          />
+        </Pressable>
+        {errors.pincode ? (
+          <Text style={styles.errorTextCenter}>{errors.pincode}</Text>
+        ) : null}
       </ScrollView>
+
+      <LocationPickerModal
+        visible={pickerMode !== null}
+        mode={pickerMode ?? 'state'}
+        selectedState={stateName}
+        selectedValue={pickerMode === 'state' ? stateName : cityName}
+        onClose={() => setPickerMode(null)}
+        onSelect={value => {
+          if (pickerMode === 'state') {
+            const changed = value !== stateName;
+            setStateName(value);
+            const nextCity = changed ? '' : cityName;
+            if (changed) setCityName('');
+            setErrors(prev => ({ ...prev, state: undefined }));
+            emitDraft({ state: value, city: nextCity });
+          } else if (pickerMode === 'city') {
+            setCityName(value);
+            setErrors(prev => ({ ...prev, city: undefined }));
+            emitDraft({ city: value });
+          }
+        }}
+      />
 
       <View
         style={[
@@ -246,12 +460,7 @@ export default function ProjectLocation({
         <Pressable
           accessibilityLabel="Continue"
           accessibilityRole="button"
-          onPress={() =>
-            onContinue?.({
-              mode: useCurrent ? 'current' : 'manual',
-              query: query.trim(),
-            })
-          }
+          onPress={handleContinue}
           style={({ pressed }) => [styles.continueButton, pressed && styles.pressed]}
         >
           <Text style={styles.continueText}>Continue</Text>
@@ -415,6 +624,80 @@ const styles = StyleSheet.create({
     alignSelf: 'center',
   },
   searchFieldFocused: POST_REQUIREMENT_INPUT_FOCUSED,
+  pickerRow: {
+    width: '100%',
+    maxWidth: 342,
+    flexDirection: 'row',
+    gap: 10,
+    marginTop: 12,
+    alignSelf: 'center',
+  },
+  pickerCol: {
+    flex: 1,
+    gap: 6,
+  },
+  fieldLabel: {
+    color: '#3E3E3E',
+    fontFamily: 'Manrope',
+    fontSize: 12,
+    fontWeight: '700',
+    letterSpacing: 0.8,
+  },
+  pickerButton: {
+    height: 48,
+    borderRadius: 14,
+    borderWidth: 1.5,
+    borderColor: '#E5E5E5',
+    backgroundColor: '#FFFFFF',
+    paddingHorizontal: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 6,
+  },
+  pickerText: {
+    flex: 1,
+    color: INK,
+    fontFamily: 'Manrope',
+    fontSize: 14,
+    fontWeight: '500',
+  },
+  pickerPlaceholder: {
+    color: '#787A76',
+  },
+  pincodeField: {
+    width: '100%',
+    maxWidth: 342,
+    height: 50,
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginTop: 12,
+    paddingHorizontal: 16,
+    borderRadius: 16,
+    borderWidth: 1.5,
+    borderColor: '#E5E5E5',
+    backgroundColor: '#FFFFFF',
+    alignSelf: 'center',
+  },
+  inputErrorBorder: {
+    borderColor: '#D92D20',
+  },
+  errorText: {
+    color: '#D92D20',
+    fontFamily: 'Manrope',
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  errorTextCenter: {
+    width: '100%',
+    maxWidth: 342,
+    alignSelf: 'center',
+    marginTop: 6,
+    color: '#D92D20',
+    fontFamily: 'Manrope',
+    fontSize: 12,
+    fontWeight: '600',
+  },
   searchInput: {
     flex: 1,
     height: '100%',

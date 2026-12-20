@@ -1,24 +1,50 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
+  ActivityIndicator,
+  Alert,
   Platform,
   Pressable,
+  RefreshControl,
   ScrollView,
   StatusBar,
   StyleSheet,
   Text,
+  TextInput,
   View,
 } from 'react-native';
 import {
   ArrowLeft,
   ArrowRight,
   Check,
+  Download,
   FileText,
   Image as ImageIcon,
   Lock,
   MoreHorizontal,
   Star,
+  X,
 } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import {
+  getProjectDetail,
+  getProjectErrorMessage,
+  ProjectDetail,
+} from '../../../../api/projects';
+import {
+  downloadInvoicePdf,
+  getInvoices,
+  getPaymentErrorMessage,
+  getProjectPayments,
+  InvoiceItem,
+  ProjectPayments,
+} from '../../../../api/payments';
+import { submitReview, getProjectReview } from '../../../../api/reviews';
+import { isApiError } from '../../../../api/errors';
+import { pickImage } from '../../../../api/upload';
+import { useApi } from '../../../../hooks/useApi';
+import { formatDate } from '../../../../utils/format';
+import StatusBadge from '../../../components/common/StatusBadge';
+import StatusBanner from '../../../components/common/StatusBanner';
 import PhotosAndDocumentsScreen from './PhotosAndDocumentsScreen';
 import ProjectMoreSheet from './ProjectMoreSheet';
 import ProjectDetailsScreen from './ProjectDetailsScreen';
@@ -97,18 +123,81 @@ export type ProjectFullyCompletedScreenProps = {
   onBack?: () => void;
   projectTitle?: string;
   projectId?: string;
-  onViewVendorProfile?: () => void;
+  projectCode?: string;
+  onViewVendorProfile?: (vendorId?: string) => void;
   onRaiseServiceRequest?: () => void;
 };
 
 export default function ProjectFullyCompletedScreen({
   onBack,
-  projectTitle = 'Rooftop Solar',
-  projectId = 'ZBE-99201',
+  projectTitle = 'Solar Project',
+  projectId,
+  projectCode,
   onViewVendorProfile,
   onRaiseServiceRequest,
 }: ProjectFullyCompletedScreenProps) {
   const insets = useSafeAreaInsets();
+  const resolvedCode = projectCode || projectId || '';
+  const {
+    data: detail,
+    loading: projectLoading,
+    refreshing: projectRefreshing,
+    error: projectError,
+    refresh: refreshProject,
+  } = useApi<ProjectDetail>(signal => getProjectDetail(resolvedCode, signal), {
+    enabled: Boolean(resolvedCode),
+    deps: [resolvedCode],
+  });
+
+  const {
+    data: projectPayments,
+    refresh: refreshPayments,
+  } = useApi<ProjectPayments>(signal => getProjectPayments(resolvedCode, signal), {
+    enabled: Boolean(resolvedCode),
+    deps: [resolvedCode],
+  });
+
+  const {
+    data: invoicesPage,
+    refresh: refreshInvoices,
+  } = useApi(
+    signal => getInvoices({ projectCode: resolvedCode, limit: 20 }, signal),
+    {
+      enabled: Boolean(resolvedCode),
+      deps: [resolvedCode],
+    },
+  );
+
+  const [downloadingInvoiceId, setDownloadingInvoiceId] = useState<string | null>(null);
+
+  const handleRefreshAll = async () => {
+    await Promise.all([refreshProject(), refreshPayments(), refreshInvoices()]);
+  };
+
+  const handleDownloadInvoice = async (inv: InvoiceItem) => {
+    if (downloadingInvoiceId) return;
+    setDownloadingInvoiceId(inv.id);
+    try {
+      await downloadInvoicePdf(inv.id, {
+        invoiceNumber: inv.number,
+        pdfUrl: inv.pdfUrl,
+        share: true,
+      });
+    } catch (err) {
+      Alert.alert('Invoice download failed', getPaymentErrorMessage(err));
+    } finally {
+      setDownloadingInvoiceId(null);
+    }
+  };
+
+  const projectInvoices: InvoiceItem[] =
+    invoicesPage?.items && invoicesPage.items.length > 0
+      ? invoicesPage.items
+      : projectPayments?.invoices ?? [];
+
+  const displayTitle = detail?.title || projectTitle;
+  const displayCode = detail?.code || resolvedCode;
+
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [viewingPhotosDocs, setViewingPhotosDocs] = useState(false);
   const [viewingDetails, setViewingDetails] = useState(false);
@@ -116,13 +205,111 @@ export default function ProjectFullyCompletedScreen({
   const [viewingRateVendor, setViewingRateVendor] = useState(false);
   const [viewingDLPRequest, setViewingDLPRequest] = useState(false);
   const [userRating, setUserRating] = useState<number>(0);
+  const [submittingReview, setSubmittingReview] = useState(false);
+  const [reviewSubmitted, setReviewSubmitted] = useState(false);
+  const [reviewError, setReviewError] = useState<string | null>(null);
+  const [showReviewForm, setShowReviewForm] = useState(false);
+  const [reviewComment, setReviewComment] = useState('');
+  const [reviewPhotos, setReviewPhotos] = useState<string[]>([]);
+  const [averageRating, setAverageRating] = useState(0);
+  const [reviewsLoaded, setReviewsLoaded] = useState(false);
+
+  // Fetch existing project review on mount
+  useEffect(() => {
+    if (!resolvedCode) {
+      setReviewsLoaded(true);
+      return;
+    }
+    let active = true;
+    async function fetchProjectReview() {
+      try {
+        const existingReview = await getProjectReview(resolvedCode);
+        if (!active) return;
+        if (existingReview) {
+          setReviewComment(existingReview.comment || '');
+          setUserRating(existingReview.overallRating || 0);
+          setAverageRating(existingReview.overallRating || 0);
+          setReviewSubmitted(true);
+        }
+      } catch {
+        // Ignore if review not yet posted
+      } finally {
+        if (active) setReviewsLoaded(true);
+      }
+    }
+    fetchProjectReview();
+    return () => {
+      active = false;
+    };
+  }, [resolvedCode]);
+
+  const handlePickReviewPhotos = async () => {
+    try {
+      const picked = await pickImage({ allowMultiple: true });
+      if (picked.length > 0) {
+        setReviewPhotos(prev =>
+          [...prev, ...picked.map(p => p.uri)].slice(0, 5),
+        );
+      }
+    } catch {
+      // Picker cancelled or unavailable
+    }
+  };
+
+  // Submit review to API
+  const handleSubmitReview = async () => {
+    if (submittingReview) return;
+    if (userRating < 1) {
+      setReviewError('Please select at least 1 star rating');
+      return;
+    }
+    if (reviewComment.trim().length < 10) {
+      setReviewError('Comment must be at least 10 characters');
+      return;
+    }
+    if (reviewPhotos.length > 5) {
+      setReviewError('Maximum 5 photos allowed');
+      return;
+    }
+
+    setSubmittingReview(true);
+    setReviewError(null);
+
+    try {
+      await submitReview({
+        projectCode: displayCode,
+        overallRating: userRating,
+        vendorRating: userRating,
+        installationQuality: userRating,
+        professionalism: userRating,
+        timelineRating: userRating,
+        platformRating: userRating,
+        comment: reviewComment.trim(),
+        photos: reviewPhotos,
+      });
+      setReviewSubmitted(true);
+      setShowReviewForm(false);
+    } catch (err: unknown) {
+      if (isApiError(err) && err.status === 409) {
+        setReviewError('Project must be completed before submitting review');
+      } else if (isApiError(err) && err.status === 403) {
+        setReviewError('Edit window closed - review period ended');
+      } else if (isApiError(err) || err instanceof Error) {
+        setReviewError(err.message || 'Failed to submit review. Please try again.');
+      } else {
+        setReviewError('Failed to submit review. Please try again.');
+      }
+    } finally {
+      setSubmittingReview(false);
+    }
+  };
 
   if (viewingDLPRequest) {
     return (
       <RaiseDLPServiceRequestScreen
         onBack={() => setViewingDLPRequest(false)}
-        projectTitle={projectTitle}
-        projectId={projectId}
+        projectTitle={displayTitle}
+        projectId={displayCode}
       />
     );
   }
@@ -132,8 +319,8 @@ export default function ProjectFullyCompletedScreen({
       <RateVendorScreen
         onBack={() => setViewingRateVendor(false)}
         initialRating={userRating || 4}
-        vendorName="SolarTech Solutions"
-        vendorCategory="Residential Solar Panel Installation"
+        vendorName={detail?.vendor?.name || 'Vendor'}
+        vendorCategory={detail?.systemTypeLabel || 'Solar Installation'}
         onSubmit={(rating) => {
           setUserRating(rating);
           setViewingRateVendor(false);
@@ -146,8 +333,8 @@ export default function ProjectFullyCompletedScreen({
     return (
       <RaiseDisputeScreen
         onBack={() => setViewingDispute(false)}
-        projectTitle={projectTitle}
-        projectId={projectId}
+        projectTitle={displayTitle}
+        projectId={displayCode}
       />
     );
   }
@@ -155,9 +342,10 @@ export default function ProjectFullyCompletedScreen({
   if (viewingDetails) {
     return (
       <ProjectDetailsScreen
+        projectCode={displayCode}
         onBack={() => setViewingDetails(false)}
         title="Project Details"
-        subtitle={`${projectTitle} • ID: ${projectId}`}
+        subtitle={`${displayTitle} • ID: ${displayCode}`}
         onRaiseDispute={() => {
           setViewingDetails(false);
           setViewingDispute(true);
@@ -170,8 +358,9 @@ export default function ProjectFullyCompletedScreen({
     return (
       <PhotosAndDocumentsScreen
         onBack={() => setViewingPhotosDocs(false)}
-        projectTitle={projectTitle}
-        projectId={projectId}
+        projectTitle={displayTitle}
+        projectCode={displayCode}
+        onUploaded={() => refreshProject()}
       />
     );
   }
@@ -193,8 +382,8 @@ export default function ProjectFullyCompletedScreen({
 
         <View style={styles.headerTitleWrap}>
           <Text style={styles.headerTitle}>Project Completed</Text>
-          <Text style={styles.headerSubtitle}>
-            {projectTitle} • ID: {projectId}
+          <Text style={styles.headerSubtitle} numberOfLines={1}>
+            {displayTitle} • ID: {displayCode}
           </Text>
         </View>
 
@@ -208,12 +397,32 @@ export default function ProjectFullyCompletedScreen({
         </Pressable>
       </View>
 
+      {projectLoading && !detail ? (
+        <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', padding: 24 }}>
+          <ActivityIndicator size="large" color={GREEN} />
+        </View>
+      ) : projectError && !detail ? (
+        <View style={{ flex: 1, justifyContent: 'center', padding: 20 }}>
+          <StatusBanner
+            message={getProjectErrorMessage(projectError)}
+            variant="error"
+            onRetry={() => refreshProject()}
+          />
+        </View>
+      ) : (
       <ScrollView
         style={styles.scroll}
-        contentContainerStyle={[
-          styles.scrollContent,
-          { paddingBottom: insets.bottom + 40 },
-        ]}
+        contentContainerStyle={[styles.scrollContent, { paddingBottom: insets.bottom + 40 }]}
+        refreshControl={
+          resolvedCode ? (
+            <RefreshControl
+              refreshing={projectRefreshing}
+              onRefresh={handleRefreshAll}
+              colors={[GREEN]}
+              tintColor={GREEN}
+            />
+          ) : undefined
+        }
         showsVerticalScrollIndicator={false}
       >
         {/* ==================================================================
@@ -228,22 +437,17 @@ export default function ProjectFullyCompletedScreen({
 
           <Text style={styles.heroTitle}>Project Fully Completed</Text>
           <Text style={styles.heroSubtitle}>
-            Your residential solar installation has been successfully configured, certified, and handed over.
+            Your solar installation has been successfully configured, certified, and handed over.
           </Text>
 
           {/* Photos & Docs / HOTO Documents Button */}
           <Pressable
             accessibilityRole="button"
             onPress={() => setViewingPhotosDocs(true)}
-            style={({ pressed }) => [
-              styles.photosDocsBtn,
-              pressed && styles.pressed,
-            ]}
+            style={({ pressed }) => [styles.photosDocsBtn, pressed && styles.pressed]}
           >
             <ImageIcon size={18} color="#141414" />
-            <Text style={styles.photosDocsText}>
-              Photos & Docs/HOTO Documents
-            </Text>
+            <Text style={styles.photosDocsText}>Photos & Docs/HOTO Documents</Text>
           </Pressable>
         </View>
 
@@ -252,8 +456,8 @@ export default function ProjectFullyCompletedScreen({
            ================================================================== */}
         <View style={styles.card}>
           <View style={styles.overviewHeader}>
-            <Text style={styles.overviewTitle}>Residential Solar Installation</Text>
-            <Text style={styles.overviewSubtitle}>5 kW • Chandigarh</Text>
+            <Text style={styles.overviewTitle}>{displayTitle}</Text>
+            <Text style={styles.overviewSubtitle}>{detail?.subtitle || displayCode}</Text>
           </View>
 
           <View style={styles.specDivider} />
@@ -261,23 +465,27 @@ export default function ProjectFullyCompletedScreen({
           <View style={styles.specsTable}>
             <View style={styles.specRow}>
               <Text style={styles.specLabel}>System Type</Text>
-              <Text style={styles.specValue}>On-Grid Solar</Text>
+              <Text style={styles.specValue}>{detail?.systemTypeLabel || 'Solar'}</Text>
             </View>
             <View style={styles.specRow}>
               <Text style={styles.specLabel}>Project ID</Text>
-              <Text style={styles.specValue}>REQ-1024</Text>
+              <Text style={styles.specValue}>{displayCode}</Text>
             </View>
             <View style={styles.specRow}>
               <Text style={styles.specLabel}>Project Duration</Text>
-              <Text style={styles.specValue}>24 Days</Text>
+              <Text style={styles.specValue}>{detail?.durationLabel || '—'}</Text>
             </View>
             <View style={styles.specRow}>
               <Text style={styles.specLabel}>Completed On</Text>
-              <Text style={styles.specValue}>14 Aug 2026</Text>
+              <Text style={styles.specValue}>
+                {formatDate(detail?.completedAt || detail?.updatedAt)}
+              </Text>
             </View>
             <View style={[styles.specRow, styles.specRowLast]}>
               <Text style={styles.specLabelTotal}>Total Project Cost</Text>
-              <Text style={styles.specValueTotal}>₹2,85,000</Text>
+              <Text style={styles.specValueTotal}>
+                {projectPayments?.formattedTotalAmount || detail?.formattedTotalAmount || '—'}
+              </Text>
             </View>
           </View>
         </View>
@@ -289,75 +497,116 @@ export default function ProjectFullyCompletedScreen({
           <Text style={styles.sectionHeading}>Milestones & Payments</Text>
 
           <View style={styles.milestonesList}>
-            {/* Advance */}
-            <View style={styles.milestoneItem}>
-              <View style={styles.milestoneCheckIcon}>
-                <Check size={14} color="#FFFFFF" strokeWidth={3} />
-              </View>
-              <View style={styles.milestoneDetails}>
-                <Text style={styles.milestoneTitle}>Advance</Text>
-                <Text style={styles.milestoneSubtitle}>
-                  Paid 12 Aug • Receipt available
-                </Text>
-              </View>
-              <View style={styles.milestoneAmounts}>
-                <Text style={styles.milestoneAmountText}>₹1,35,000</Text>
-                <Text style={styles.milestonePercentText}>50%</Text>
-              </View>
-            </View>
-
-            {/* Material delivery */}
-            <View style={styles.milestoneItem}>
-              <View style={styles.milestoneCheckIcon}>
-                <Check size={14} color="#FFFFFF" strokeWidth={3} />
-              </View>
-              <View style={styles.milestoneDetails}>
-                <Text style={styles.milestoneTitle}>Material delivery</Text>
-                <Text style={styles.milestoneSubtitle}>
-                  Paid 12 Aug • Receipt available
-                </Text>
-              </View>
-              <View style={styles.milestoneAmounts}>
-                <Text style={styles.milestoneAmountText}>₹1,08,000</Text>
-                <Text style={styles.milestonePercentText}>40%</Text>
-              </View>
-            </View>
-
-            {/* Installation complete */}
-            <View style={styles.milestoneItem}>
-              <View style={styles.milestoneCheckIcon}>
-                <Check size={14} color="#FFFFFF" strokeWidth={3} />
-              </View>
-              <View style={styles.milestoneDetails}>
-                <Text style={styles.milestoneTitle}>Installation complete</Text>
-                <Text style={styles.milestoneSubtitle}>
-                  Paid 12 Aug • Receipt available
-                </Text>
-              </View>
-              <View style={styles.milestoneAmounts}>
-                <Text style={styles.milestoneAmountText}>₹13,500</Text>
-                <Text style={styles.milestonePercentText}>5%</Text>
-              </View>
-            </View>
-
-            {/* Final approval */}
-            <View style={styles.milestoneItem}>
-              <View style={styles.milestoneCheckIcon}>
-                <Check size={14} color="#FFFFFF" strokeWidth={3} />
-              </View>
-              <View style={styles.milestoneDetails}>
-                <Text style={styles.milestoneTitle}>Final approval</Text>
-                <Text style={styles.milestoneSubtitle}>
-                  Paid 12 Aug • Receipt available
-                </Text>
-              </View>
-              <View style={styles.milestoneAmounts}>
-                <Text style={styles.milestoneAmountText}>₹13,500</Text>
-                <Text style={styles.milestonePercentText}>5%</Text>
-              </View>
-            </View>
+            {(detail?.milestones ?? []).length === 0 ? (
+              <Text style={styles.milestoneSubtitle}>No milestones recorded.</Text>
+            ) : (
+              (detail?.milestones ?? []).map(m => {
+                const payEntry = projectPayments?.milestones.find(
+                  pm => pm.milestoneId === m.id || pm.id === m.id,
+                );
+                const payStatus = payEntry?.status || m.paymentStatus || 'paid';
+                return (
+                  <View key={m.id} style={styles.milestoneItem}>
+                    <View style={styles.milestoneCheckIcon}>
+                      <Check size={14} color="#FFFFFF" strokeWidth={3} />
+                    </View>
+                    <View style={styles.milestoneDetails}>
+                      <View style={styles.milestoneHeaderRow}>
+                        <Text style={styles.milestoneTitle}>{m.title}</Text>
+                        <StatusBadge status={payStatus} />
+                      </View>
+                      <Text style={styles.milestoneSubtitle}>
+                        {payEntry?.paidAt
+                          ? `Paid on ${formatDate(payEntry.paidAt)}`
+                          : m.subtitle}
+                      </Text>
+                    </View>
+                    <View style={styles.milestoneAmounts}>
+                      <Text style={styles.milestoneAmountText}>
+                        {payEntry?.formattedAmount || m.formattedAmount}
+                      </Text>
+                      {payEntry?.percentage || m.percentage ? (
+                        <Text style={styles.milestonePercentText}>
+                          {payEntry?.percentage || m.percentage}
+                        </Text>
+                      ) : null}
+                    </View>
+                  </View>
+                );
+              })
+            )}
           </View>
         </View>
+
+        {/* ==================================================================
+            3B. INVOICES (PDF + GST BREAKUP)
+           ================================================================== */}
+        {projectInvoices.length > 0 ? (
+          <View style={styles.card}>
+            <Text style={styles.defectTitle}>INVOICES</Text>
+            {projectInvoices.map(inv => {
+              const isDownloading = downloadingInvoiceId === inv.id;
+              return (
+                <View key={inv.id} style={styles.invoiceRow}>
+                  <View style={styles.invoiceInfoCol}>
+                    <View style={styles.milestoneHeaderRow}>
+                      <Text style={styles.milestoneTitle}>{inv.number}</Text>
+                      <StatusBadge status={inv.status} />
+                    </View>
+                    <Text style={styles.milestoneSubtitle}>
+                      {inv.formattedAmount}
+                      {inv.issuedAt ? ` • ${formatDate(inv.issuedAt)}` : ''}
+                    </Text>
+                    {(inv.formattedSubtotal ||
+                      inv.formattedCgst ||
+                      inv.formattedSgst ||
+                      inv.formattedIgst ||
+                      inv.formattedGstAmount) ? (
+                      <Text style={styles.invoiceGstText}>
+                        {[
+                          inv.formattedSubtotal
+                            ? `Subtotal: ${inv.formattedSubtotal}`
+                            : null,
+                          inv.formattedCgst ? `CGST: ${inv.formattedCgst}` : null,
+                          inv.formattedSgst ? `SGST: ${inv.formattedSgst}` : null,
+                          inv.formattedIgst ? `IGST: ${inv.formattedIgst}` : null,
+                          inv.formattedGstAmount
+                            ? `GST${inv.gstRate ? ` (${inv.gstRate})` : ''}: ${inv.formattedGstAmount}`
+                            : null,
+                        ]
+                          .filter(Boolean)
+                          .join(' • ')}
+                      </Text>
+                    ) : null}
+                  </View>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={`Download invoice ${inv.number}`}
+                    accessibilityState={{
+                      disabled: isDownloading,
+                      busy: isDownloading,
+                    }}
+                    disabled={isDownloading}
+                    onPress={() => handleDownloadInvoice(inv)}
+                    style={({ pressed }) => [
+                      styles.invoicePdfBtn,
+                      pressed && !isDownloading && styles.pressed,
+                    ]}
+                  >
+                    {isDownloading ? (
+                      <ActivityIndicator size="small" color={GREEN} />
+                    ) : (
+                      <>
+                        <Download size={14} color={GREEN} strokeWidth={2.2} />
+                        <Text style={styles.invoicePdfBtnText}>PDF</Text>
+                      </>
+                    )}
+                  </Pressable>
+                </View>
+              );
+            })}
+          </View>
+        ) : null}
 
         {/* ==================================================================
             4. DEFECT LIABILITY PERIOD CARD
@@ -375,28 +624,36 @@ export default function ProjectFullyCompletedScreen({
             </View>
           </View>
 
-          {/* Active Period Info Box */}
           <View style={styles.defectPeriodBox}>
             <View style={styles.defectPeriodTopRow}>
               <View style={styles.activePill}>
-                <Text style={styles.activePillText}>ACTIVE</Text>
+                <Text style={styles.activePillText}>
+                  {(detail?.dlp?.status || 'ACTIVE').toUpperCase()}
+                </Text>
               </View>
-              <Text style={styles.periodDurationText}>1 Year</Text>
+              <Text style={styles.periodDurationText}>
+                {detail?.dlp?.durationLabel || '—'}
+              </Text>
             </View>
 
             <View style={styles.defectPeriodBottomRow}>
               <View style={styles.defectPeriodCol}>
                 <Text style={styles.defectPeriodLabel}>Valid Until</Text>
-                <Text style={styles.defectPeriodValue}>14 Aug 2027</Text>
+                <Text style={styles.defectPeriodValue}>
+                  {formatDate(detail?.dlp?.validUntil)}
+                </Text>
               </View>
               <View style={[styles.defectPeriodCol, styles.defectPeriodColRight]}>
                 <Text style={styles.defectPeriodLabel}>Days Remaining</Text>
-                <Text style={styles.defectPeriodValue}>365 days</Text>
+                <Text style={styles.defectPeriodValue}>
+                  {typeof detail?.dlp?.daysRemaining === 'number'
+                    ? `${detail.dlp.daysRemaining} days`
+                    : '—'}
+                </Text>
               </View>
             </View>
           </View>
 
-          {/* Raise Service Request Row */}
           <Pressable
             accessibilityRole="button"
             onPress={() => {
@@ -406,98 +663,246 @@ export default function ProjectFullyCompletedScreen({
                 setViewingDLPRequest(true);
               }
             }}
-            style={({ pressed }) => [
-              styles.serviceRequestRow,
-              pressed && styles.pressed,
-            ]}
+            style={({ pressed }) => [styles.serviceRequestRow, pressed && styles.pressed]}
           >
             <View style={styles.serviceRequestIconBox}>
               <FileText size={18} color="#141414" strokeWidth={2} />
             </View>
             <View style={styles.serviceRequestInfo}>
               <Text style={styles.serviceRequestTitle}>Raise Service Request</Text>
-              <Text style={styles.serviceRequestSub}>
-                Report installation or workmanship issues
-              </Text>
+              <Text style={styles.serviceRequestSub}>Report installation or workmanship issues</Text>
             </View>
             <ArrowRight size={18} color="#141414" strokeWidth={2} />
           </Pressable>
         </View>
 
         {/* ==================================================================
-            5. INSTALLED BY VENDOR CARD & FEEDBACK
+            5. INSTALLED BY VENDOR CARD & REVIEW FORM
            ================================================================== */}
         <View style={styles.installedBySection}>
           <Text style={styles.installedByHeading}>INSTALLED BY</Text>
 
           <View style={styles.card}>
-            {/* Vendor Profile Info */}
-            <View style={styles.vendorRow}>
-              <View style={styles.vendorAvatar}>
-                <Text style={styles.vendorAvatarText}>ST</Text>
-              </View>
-              <View style={styles.vendorInfo}>
-                <Text style={styles.vendorName}>SolarTech Solutions</Text>
-                <View style={styles.vendorRatingRow}>
-                  <Text style={styles.vendorStarText}>★ 4.8</Text>
-                  <Text style={styles.vendorDot}>•</Text>
-                  <View style={styles.verifiedBadge}>
-                    <Text style={styles.verifiedBadgeText}>Verified Vendor</Text>
+            {detail?.vendor ? (
+              <>
+                <View style={styles.vendorRow}>
+                  <View style={styles.vendorAvatar}>
+                    <Text style={styles.vendorAvatarText}>
+                      {detail.vendor.monogram}
+                    </Text>
+                  </View>
+                  <View style={styles.vendorInfo}>
+                    <Text style={styles.vendorName}>{detail.vendor.name}</Text>
+                    <View style={styles.vendorRatingRow}>
+                      {detail.vendor.rating !== null ? (
+                        <>
+                          <Text style={styles.vendorStarText}>
+                            ★ {detail.vendor.rating.toFixed(1)}
+                          </Text>
+                          <Text style={styles.vendorDot}>•</Text>
+                        </>
+                      ) : null}
+                      {detail.vendor.verified ? (
+                        <View style={styles.verifiedBadge}>
+                          <Text style={styles.verifiedBadgeText}>Verified Vendor</Text>
+                        </View>
+                      ) : null}
+                    </View>
                   </View>
                 </View>
-              </View>
-            </View>
 
-            {/* View Vendor Profile Button */}
-            <Pressable
-              accessibilityRole="button"
-              onPress={onViewVendorProfile}
-              style={({ pressed }) => [
-                styles.viewVendorBtn,
-                pressed && styles.pressed,
-              ]}
-            >
-              <Text style={styles.viewVendorBtnText}>View Vendor Profile</Text>
-            </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => onViewVendorProfile?.(detail.vendor?.id)}
+                  style={({ pressed }) => [styles.viewVendorBtn, pressed && styles.pressed]}
+                >
+                  <Text style={styles.viewVendorBtnText}>View Vendor Profile</Text>
+                </Pressable>
 
-            <View style={styles.specDivider} />
+                <View style={styles.specDivider} />
+              </>
+            ) : null}
 
-            {/* Experience Rating */}
+            {/* Review Section */}
             <View style={styles.feedbackSection}>
               <Text style={styles.feedbackHeading}>HOW WAS YOUR EXPERIENCE?</Text>
               <Text style={styles.feedbackSub}>
                 Your feedback helps us improve the solar marketplace.
               </Text>
 
-              {/* Star Rating Row */}
-              <View style={styles.starsRow}>
-                {[1, 2, 3, 4, 5].map((starIndex) => {
-                  const filled = userRating >= starIndex;
-                  return (
+              {/* Show review status */}
+              {reviewsLoaded ? (
+                <View style={styles.reviewStatus}>
+                  {reviewSubmitted ? (
+                    <View style={styles.reviewSuccess}>
+                      <Text style={styles.successText}>
+                        Review submitted successfully! Thank you for your feedback.
+                      </Text>
+                    </View>
+                  ) : (
+                    <View>
+                      {/* Submit Review Button - only show if not already submitted */}
+                      {!reviewSubmitted && (
+                        <Pressable
+                          accessibilityRole="button"
+                          onPress={() => setShowReviewForm(true)}
+                          style={styles.submitReviewBtn}
+                        >
+                          <Text style={styles.submitReviewBtnText}>
+                            Submit Review
+                          </Text>
+                        </Pressable>
+                      )}
+
+                      {reviewError && (
+                        <Text style={styles.errorText}>
+                          {reviewError}
+                        </Text>
+                      )}
+
+                      {/* Show average rating if reviews exist */}
+                      {averageRating > 0 && (
+                        <View style={styles.averageRating}>
+                          <Text style={styles.averageRatingText}>
+                            Average rating: {averageRating}★
+                          </Text>
+                        </View>
+                      )}
+                    </View>
+                  )}
+                </View>
+              ) : (
+                <Text style={styles.loadingText}>Loading reviews...</Text>
+              )}
+
+              {/* Review Form Sheet */}
+              {showReviewForm && (
+                <View style={styles.reviewFormSheet}>
+                  <View style={styles.reviewFormHeader}>
+                    <Text style={styles.reviewFormTitle}>Submit Your Review</Text>
                     <Pressable
-                      key={starIndex}
                       accessibilityRole="button"
-                      accessibilityLabel={`Rate ${starIndex} stars`}
-                      onPress={() => {
-                        setUserRating(starIndex);
-                        setViewingRateVendor(true);
-                      }}
-                      style={styles.starTouch}
+                      accessibilityLabel="Close review form"
+                      onPress={() => setShowReviewForm(false)}
+                      style={styles.closeReviewBtn}
                     >
-                      <Star
-                        size={28}
-                        color={filled ? '#F7B53A' : '#D1D5DB'}
-                        fill={filled ? '#F7B53A' : 'none'}
-                        strokeWidth={1.8}
-                      />
+                      <X size={18} color="#787A76" strokeWidth={2} />
                     </Pressable>
-                  );
-                })}
-              </View>
+                  </View>
+
+                  <View style={styles.reviewFormBody}>
+                    {/* Star Rating */}
+                    <View style={styles.starsRow}>
+                      {[1, 2, 3, 4, 5].map((starIndex) => {
+                        const filled = userRating >= starIndex;
+                        return (
+                          <Pressable
+                            key={starIndex}
+                            accessibilityRole="button"
+                            accessibilityLabel={`Rate ${starIndex} stars`}
+                            onPress={() => setUserRating(starIndex)}
+                            style={styles.starTouch}
+                          >
+                            <Star
+                              size={28}
+                              color={filled ? '#F7B53A' : '#D1D5DB'}
+                              fill={filled ? '#F7B53A' : 'none'}
+                              strokeWidth={1.8}
+                            />
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+
+                    {/* Comment Text Input */}
+                    <View>
+                      <TextInput
+                        style={styles.commentInput}
+                        multiline
+                        numberOfLines={3}
+                        placeholder="Write your review (at least 10 characters)..."
+                        placeholderTextColor={MUTED}
+                        value={reviewComment}
+                        onChangeText={setReviewComment}
+                        maxLength={500}
+                        textAlignVertical="top"
+                        keyboardType="default"
+                      />
+                      <Text style={styles.commentCounter}>
+                        {reviewComment.length}/500
+                      </Text>
+                    </View>
+
+                    {/* Photos Selection */}
+                    <View style={styles.photoSelection}>
+                      <Text style={styles.photoLabel}>Add photos (max 5)</Text>
+                      <Pressable
+                        accessibilityRole="button"
+                        onPress={handlePickReviewPhotos}
+                      >
+                        <Text style={styles.addPhotoText}>Add Photos</Text>
+                      </Pressable>
+                      {reviewPhotos.length > 0 && (
+                        <View style={styles.selectedPhotos}>
+                          {reviewPhotos.slice(0, 5).map((_, idx) => (
+                            <View key={idx} style={styles.selectedPhotoItem}>
+                              <ImageIcon size={16} color="#007E3E" />
+                              <Text style={styles.selectedPhotoText}>•</Text>
+                            </View>
+                          ))}
+                        </View>
+                      )}
+                      {reviewPhotos.length >= 5 && (
+                        <Text style={styles.photoMaxText}>
+                          Max 5 photos
+                        </Text>
+                      )}
+                    </View>
+                  </View>
+
+                  <View style={styles.reviewFormActions}>
+                    <Pressable
+                      accessibilityRole="button"
+                      onPress={handleSubmitReview}
+                      style={[
+                        styles.submitBtn,
+                        (submittingReview ||
+                          userRating < 1 ||
+                          reviewComment.trim().length < 10 ||
+                          reviewPhotos.length > 5) &&
+                          styles.pressed,
+                      ]}
+                      disabled={
+                        submittingReview ||
+                        userRating < 1 ||
+                        reviewComment.trim().length < 10 ||
+                        reviewPhotos.length > 5
+                      }
+                    >
+                      {submittingReview ? (
+                        <ActivityIndicator size="small" color="#FFFFFF" />
+                      ) : (
+                        <Text style={styles.submitBtnText}>
+                          {reviewSubmitted ? 'Submitted' : 'Submit Review'}
+                        </Text>
+                      )}
+                    </Pressable>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="Cancel"
+                      onPress={() => setShowReviewForm(false)}
+                      style={styles.cancelBtn}
+                    >
+                      <Text style={styles.cancelBtnText}>Cancel</Text>
+                    </Pressable>
+                  </View>
+                </View>
+              )}
             </View>
           </View>
         </View>
       </ScrollView>
+      )}
 
       {/* More Options Sheet */}
       <ProjectMoreSheet
@@ -508,6 +913,15 @@ export default function ProjectFullyCompletedScreen({
         onNeedHelp={() => setMoreMenuOpen(false)}
         showHomeIndicator={false}
       />
+
+      {/* Review Form Overlay (when showing) */}
+      {showReviewForm && (
+        <Pressable
+          accessibilityLabel="Close review overlay"
+          style={styles.reviewFormOverlay}
+          onPress={() => setShowReviewForm(false)}
+        />
+      )}
     </View>
   );
 }
@@ -809,6 +1223,50 @@ const styles = StyleSheet.create({
     color: GREEN,
     includeFontPadding: false,
   },
+  milestoneHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  invoiceRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    paddingTop: 8,
+    paddingBottom: 8,
+    borderTopWidth: 1,
+    borderTopColor: '#F2F2F2',
+  },
+  invoiceInfoCol: {
+    flex: 1,
+    gap: 3,
+  },
+  invoiceGstText: {
+    fontFamily: 'Manrope',
+    fontSize: 11,
+    color: MUTED,
+  },
+  invoicePdfBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    borderWidth: 1,
+    borderColor: GREEN,
+    backgroundColor: '#F3FAF6',
+    borderRadius: 14,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    minWidth: 64,
+    justifyContent: 'center',
+  },
+  invoicePdfBtnText: {
+    fontFamily: 'Manrope',
+    fontSize: 12,
+    fontWeight: '700',
+    color: GREEN,
+  },
   milestoneAmounts: {
     alignItems: 'flex-end',
     gap: 2,
@@ -1065,6 +1523,8 @@ const styles = StyleSheet.create({
     fontSize: 13,
     color: GREEN,
   },
+
+  /* Feedback/Review Section */
   feedbackSection: {
     gap: 6,
   },
@@ -1087,6 +1547,8 @@ const styles = StyleSheet.create({
     color: MUTED,
     includeFontPadding: false,
   },
+
+  /* Stars Rating */
   starsRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1095,5 +1557,224 @@ const styles = StyleSheet.create({
   },
   starTouch: {
     padding: 2,
+  },
+
+  /* Review Form */
+  reviewFormSheet: {
+    backgroundColor: '#FFFFFF',
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
+    padding: 24,
+    maxHeight: '80%',
+  },
+  reviewFormHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 20,
+  },
+  reviewFormTitle: {
+    fontFamily: BRICOLAGE_EXTRABOLD_FONT,
+    fontWeight: BRICOLAGE_EXTRABOLD_WEIGHT,
+    fontSize: 20,
+    lineHeight: 20,
+    letterSpacing: 1,
+    textTransform: 'uppercase',
+    color: INK,
+    includeFontPadding: false,
+  },
+  closeReviewBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: '#F4F5F2',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  xCloseContainer: {
+    position: 'absolute',
+    top: 12,
+    right: 12,
+  },
+  xCloseButton: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: '#F4F5F2',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+
+  /* Review Form Body */
+  reviewFormBody: {
+    gap: 16,
+  },
+  starsRowInForm: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  commentInput: {
+    height: 100,
+    padding: 12,
+    borderWidth: 1,
+    borderColor: '#E5E5E5',
+    borderRadius: 12,
+    backgroundColor: '#F9F9F9',
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 12,
+    justifyContent: 'space-between',
+  },
+  commentCounter: {
+    color: '#787A76',
+    fontSize: 12,
+    fontFamily: 'Manrope',
+  },
+
+  /* Photo Selection */
+  photoSelection: {
+    gap: 8,
+  },
+  photoLabel: {
+    fontFamily: 'Manrope',
+    fontWeight: '500',
+    fontSize: 12,
+    color: MUTED,
+  },
+  addPhotoText: {
+    color: '#007E3E',
+    fontFamily: 'Manrope',
+    fontWeight: '500',
+    fontSize: 12,
+  },
+  selectedPhotos: {
+    flexDirection: 'row',
+    gap: 4,
+  },
+  selectedPhotoItem: {
+    width: 32,
+    height: 32,
+    borderRadius: 8,
+    backgroundColor: '#E8F5E9',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  selectedPhotoText: {
+    color: '#007E3E',
+    fontSize: 12,
+  },
+
+  /* Review Form Actions */
+  reviewFormActions: {
+    marginTop: 20,
+    gap: 12,
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+  },
+  submitBtn: {
+    width: 140,
+    height: 48,
+    borderRadius: 24,
+    backgroundColor: '#007E3E',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 8,
+  },
+  submitBtnText: {
+    fontFamily: 'Manrope',
+    fontWeight: '600',
+    fontSize: 16,
+    color: '#FFFFFF',
+  },
+  cancelBtn: {
+    width: 140,
+    height: 48,
+    borderRadius: 24,
+    backgroundColor: '#FFFFFF',
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: '#E5E5E5',
+  },
+  cancelBtnText: {
+    fontFamily: 'Manrope',
+    fontWeight: '600',
+    fontSize: 16,
+    color: '#141414',
+  },
+
+  /* Review Status */
+  reviewStatus: {
+    marginTop: 20,
+    padding: 16,
+    backgroundColor: '#F5F4F0',
+    borderRadius: 12,
+  },
+  reviewSuccess: {
+    padding: 16,
+    backgroundColor: '#E8F5E9',
+    borderRadius: 12,
+    marginBottom: 12,
+  },
+  successText: {
+    color: GREEN,
+    fontFamily: 'Manrope',
+    fontWeight: '600',
+    fontSize: 14,
+  },
+  errorText: {
+    color: '#EF4444',
+    fontFamily: 'Manrope',
+    fontSize: 14,
+    marginTop: 8,
+  },
+  averageRating: {
+    marginTop: 12,
+    alignItems: 'center',
+  },
+  averageRatingText: {
+    color: '#F7B53A',
+    fontFamily: 'Manrope',
+    fontWeight: '700',
+    fontSize: 14,
+  },
+  loadingText: {
+    color: MUTED,
+    fontFamily: 'Manrope',
+    fontSize: 13,
+    marginTop: 8,
+  },
+  submitReviewBtn: {
+    marginTop: 8,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: GREEN,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 16,
+  },
+  submitReviewBtnText: {
+    color: '#FFFFFF',
+    fontFamily: 'Manrope',
+    fontWeight: '700',
+    fontSize: 14,
+  },
+  photoMaxText: {
+    color: MUTED,
+    fontFamily: 'Manrope',
+    fontSize: 11,
+  },
+
+  /* Overlay */
+  reviewFormOverlay: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    backgroundColor: 'rgba(0, 0, 0, 0.5)',
+    justifyContent: 'center',
+    alignItems: 'center',
   },
 });

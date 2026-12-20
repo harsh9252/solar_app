@@ -1,5 +1,6 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  ActivityIndicator,
   Keyboard,
   KeyboardAvoidingView,
   KeyboardTypeOptions,
@@ -21,6 +22,13 @@ import {
 } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import LocationPickerModal from '../../components/common/LocationPickerModal';
+import StatusBanner from '../../components/common/StatusBanner';
+import {
+  getVendorErrorMessage,
+  getVendorProfile,
+  updateCompany,
+} from '../../../api/vendor';
+import { fieldErrors } from '../../../api/errors';
 
 const GREEN = '#007E3E';
 const BORDER_LIGHT = '#E5E5E5';
@@ -139,6 +147,7 @@ function Field({
         {icon ? <View style={styles.inputIcon}>{icon}</View> : null}
         <TextInput
           ref={inputRef}
+          accessibilityLabel={label}
           style={styles.input}
           value={value}
           onChangeText={onChangeText}
@@ -189,9 +198,42 @@ export default function VendorCompanyInformationScreen({
   const [city, setCity] = useState('');
   const [state, setState] = useState('');
   const [pincode, setPincode] = useState('');
+  const [gstNumber, setGstNumber] = useState('');
+  const [panNumber, setPanNumber] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
+  const [apiError, setApiError] = useState<string | null>(null);
 
   const [errors, setErrors] = useState<Record<string, string | undefined>>({});
   const [locationPickerMode, setLocationPickerMode] = useState<'state' | 'city' | null>(null);
+
+  const loadProfile = useCallback(async () => {
+    setLoading(true);
+    setApiError(null);
+    try {
+      const profile = await getVendorProfile();
+      if (profile.companyName) setCompanyName(String(profile.companyName));
+      if (profile.contactEmail) setBusinessEmail(String(profile.contactEmail));
+      if (profile.mobileNumber) {
+        const digits = String(profile.mobileNumber).replace(/^\+?91/, '').replace(/\D/g, '').slice(-10);
+        if (digits) setMobileNumber(digits);
+      }
+      if (profile.address) setBusinessAddress(String(profile.address));
+      if (profile.city) setCity(String(profile.city));
+      if (profile.state) setState(String(profile.state));
+      if (profile.pincode) setPincode(String(profile.pincode));
+      if (profile.gstNumber) setGstNumber(String(profile.gstNumber));
+      if (profile.panNumber) setPanNumber(String(profile.panNumber));
+    } catch (err) {
+      setApiError(getVendorErrorMessage(err));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadProfile();
+  }, [loadProfile]);
 
   const performScrollToKey = (key: string | null) => {
     if (!key) {
@@ -241,7 +283,8 @@ export default function VendorCompanyInformationScreen({
   const clearError = (field: string) =>
     setErrors((prev) => ({ ...prev, [field]: undefined }));
 
-  const handleSave = () => {
+  const handleSave = async () => {
+    if (submitting || loading) return;
     Keyboard.dismiss();
     const next: Record<string, string | undefined> = {};
     const fields: Array<[string, string]> = [
@@ -263,7 +306,49 @@ export default function VendorCompanyInformationScreen({
     }
     setErrors(next);
     if (!valid) return;
-    onSave?.();
+
+    setSubmitting(true);
+    setApiError(null);
+    try {
+      await updateCompany({
+        companyName: companyName.trim(),
+        gstNumber: gstNumber.trim().toUpperCase(),
+        ...(panNumber ? { panNumber: panNumber.trim().toUpperCase() } : {}),
+        address: businessAddress.trim(),
+        city: city.trim(),
+        state: state.trim(),
+        pincode: pincode.trim(),
+        contactEmail: businessEmail.trim(),
+        mobileNumber: mobileNumber.trim(),
+      });
+      onSave?.();
+    } catch (err) {
+      const mapped = fieldErrors(err);
+      const nextErrs: Record<string, string | undefined> = {};
+      if (mapped.companyName || mapped.company_name) {
+        nextErrs.companyName = mapped.companyName ?? mapped.company_name;
+      }
+      if (mapped.contactEmail || mapped.contact_email || mapped.businessEmail || mapped.email) {
+        nextErrs.businessEmail =
+          mapped.contactEmail ?? mapped.contact_email ?? mapped.businessEmail ?? mapped.email;
+      }
+      if (mapped.mobileNumber || mapped.mobile_number || mapped.phone) {
+        nextErrs.mobileNumber = mapped.mobileNumber ?? mapped.mobile_number ?? mapped.phone;
+      }
+      if (mapped.address || mapped.businessAddress) {
+        nextErrs.businessAddress = mapped.address ?? mapped.businessAddress;
+      }
+      if (mapped.city) nextErrs.city = mapped.city;
+      if (mapped.state) nextErrs.state = mapped.state;
+      if (mapped.pincode) nextErrs.pincode = mapped.pincode;
+      if (Object.keys(nextErrs).length > 0) {
+        setErrors(nextErrs);
+      } else {
+        setApiError(getVendorErrorMessage(err));
+      }
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const makeBlur = (field: string, value: string) => () => {
@@ -318,6 +403,21 @@ export default function VendorCompanyInformationScreen({
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}
         >
+          {apiError ? (
+            <StatusBanner
+              message={apiError}
+              variant="error"
+              onRetry={loading ? loadProfile : undefined}
+              onDismiss={() => setApiError(null)}
+              style={{ marginBottom: 14 }}
+            />
+          ) : null}
+
+          {loading ? (
+            <View style={{ paddingVertical: 40, alignItems: 'center' }}>
+              <ActivityIndicator size="small" color={GREEN} />
+            </View>
+          ) : (
           <View
             style={styles.fields}
             onLayout={(e) => {
@@ -465,16 +565,27 @@ export default function VendorCompanyInformationScreen({
               }}
             />
           </View>
+          )}
         </ScrollView>
 
         <View style={[styles.footer, { paddingBottom: insets.bottom + 12 }]}>
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Save changes"
+            accessibilityState={{ disabled: submitting || loading, busy: submitting }}
+            disabled={submitting || loading}
             onPress={handleSave}
-            style={({ pressed }) => [styles.saveBtn, pressed && styles.pressed]}
+            style={({ pressed }) => [
+              styles.saveBtn,
+              (submitting || loading) && { opacity: 0.7 },
+              pressed && !submitting && styles.pressed,
+            ]}
           >
-            <Text style={styles.saveBtnText}>Save Changes</Text>
+            {submitting ? (
+              <ActivityIndicator size="small" color="#FFFFFF" />
+            ) : (
+              <Text style={styles.saveBtnText}>Save Changes</Text>
+            )}
           </Pressable>
         </View>
       </KeyboardAvoidingView>

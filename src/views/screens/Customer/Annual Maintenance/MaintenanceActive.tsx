@@ -1,6 +1,5 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
-  Image,
   Platform,
   Pressable,
   ScrollView,
@@ -8,13 +7,15 @@ import {
   StyleSheet,
   Text,
   View,
+  ActivityIndicator,
 } from 'react-native';
 import { ArrowLeft, Plus, SolarPanel, Sun } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import Svg, { Defs, Path, RadialGradient, Rect, Stop } from 'react-native-svg';
+import { getAmcConfig, getAmcPlans, getMyAmcRequirements, getMySubscriptions } from '../../../../api/amc';
+import { ApiError } from '../../../../api/errors';
+import { useSettings } from '../../../../controllers/SettingsContext';
 import ContractDetailsScreen from './ContractDetailsScreen';
 import MaintenancePending from './MaintenancePending';
-import BidsReceivedScreen from '../My Project/BidsReceivedScreen';
 import MaintenanceExpiredScreen from './MaintenanceExpiredScreen';
 
 const GREEN = '#007E3E';
@@ -38,35 +39,6 @@ const BRICOLAGE_EXTRABOLD_WEIGHT = Platform.select<'800' | undefined>({
   default: undefined,
 });
 
-const AVATAR_1 = 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=100&auto=format&fit=crop&q=80';
-const AVATAR_2 = 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=100&auto=format&fit=crop&q=80';
-
-function BatteryChargerIcon({ color = '#153B73' }: { color?: string }) {
-  return (
-    <Svg width="26" height="26" viewBox="0 0 24 24" fill="none">
-      <Path
-        d="M6 5H4C3.44772 5 3 5.44772 3 6V18C3 18.5523 3.44772 19 4 19H6"
-        stroke={color}
-        strokeWidth="2.2"
-        strokeLinecap="round"
-      />
-      <Path
-        d="M18 5H20C20.5523 5 21 5.44772 21 6V18C21 18.5523 20.5523 19 20 19H18"
-        stroke={color}
-        strokeWidth="2.2"
-        strokeLinecap="round"
-      />
-      <Path
-        d="M13 6.5L8.5 13.5H13.5L11 18"
-        stroke={color}
-        strokeWidth="2"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </Svg>
-  );
-}
-
 export type MaintenanceTab = 'pending' | 'active' | 'expired';
 
 export interface MaintenanceContractItem {
@@ -86,102 +58,29 @@ export interface MaintenanceContractItem {
   iconType?: 'battery' | 'solar';
 }
 
-const CONTRACTS_DATA: MaintenanceContractItem[] = [
-  {
-    id: '1',
-    title: 'Solar Array - 10 kW',
-    planName: 'Premium Plan',
-    validity: 'Valid: June 1, 2025 - May 31, 2026',
-    nextVisit: 'Next Visit: July 12, 2025',
-    visitsConsumed: 3,
-    totalVisits: 6,
-    status: 'active',
-  },
-  {
-    id: '2',
-    title: 'Solar Array - 10 kW',
-    planName: 'Premium Plan',
-    validity: 'Valid: June 1, 2025 - May 31, 2026',
-    nextVisit: 'Next Visit: July 12, 2025',
-    visitsConsumed: 3,
-    totalVisits: 6,
-    status: 'active',
-  },
-  {
-    id: 'p1',
-    title: 'Solar Roof -5kW',
-    subtitle: '5 kW • Residential • Chandigarh',
-    planName: 'Standard Plan',
-    validity: 'Valid: Aug 1, 2025 - Jul 31, 2026',
-    nextVisit: 'Verification Pending',
-    visitsConsumed: 0,
-    totalVisits: 4,
-    status: 'pending',
-    bidsCount: 4,
-    bidsText: '4 bids received',
-    badgeText: '+2',
-    price: '₹18,000/mo',
-    iconType: 'battery',
-  },
-  {
-    id: 'p2',
-    title: 'Solar Wind\nTurbine -10kW',
-    subtitle: '10 kW • Commercial • Pune',
-    planName: 'Standard Plan',
-    validity: 'Valid: Sep 1, 2025 - Aug 31, 2026',
-    nextVisit: 'Verification Pending',
-    visitsConsumed: 0,
-    totalVisits: 6,
-    status: 'pending',
-    bidsCount: 5,
-    bidsText: '5 bids received',
-    badgeText: '+3',
-    price: '₹32,000/mo',
-    iconType: 'solar',
-  },
-  {
-    id: 'p3',
-    title: 'Solar Power\nStation -50kW',
-    subtitle: '50 kW • Industrial • Kolkata',
-    planName: 'Commercial Plan',
-    validity: 'Valid: Oct 1, 2025 - Sep 30, 2026',
-    nextVisit: 'Verification Pending',
-    visitsConsumed: 0,
-    totalVisits: 6,
-    status: 'pending',
-    bidsCount: 2,
-    bidsText: '2 bid received',
-    badgeText: '0',
-    price: '₹25,000/mo',
-    iconType: 'solar',
-  },
-  {
-    id: 'p4',
-    title: 'Solar Wind\nTurbine -10kW',
-    subtitle: '10 kW • Commercial • Pune',
-    planName: 'Standard Plan',
-    validity: 'Valid: Nov 1, 2025 - Oct 31, 2026',
-    nextVisit: 'Verification Pending',
-    visitsConsumed: 0,
-    totalVisits: 6,
-    status: 'pending',
-    bidsCount: 4,
-    bidsText: '4 bids received',
-    badgeText: '+2',
-    price: '₹32,000/mo',
-    iconType: 'solar',
-  },
-  {
-    id: '4',
-    title: 'Commercial Solar - 25 kW',
-    planName: 'Enterprise Plan',
-    validity: 'Valid: Jan 1, 2024 - Dec 31, 2024',
-    nextVisit: 'Contract Expired',
-    visitsConsumed: 8,
-    totalVisits: 8,
-    status: 'expired',
-  },
-];
+export interface AmcConfig {
+  mode: 'bidding' | 'plans' | 'both';
+  plans: {
+    id: string;
+    name: string;
+    visits: number;
+    price: string;
+    features: string[];
+  }[];
+}
+
+export interface AmcSubscription {
+  id: string;
+  projectCode: string;
+  planName: string;
+  status: 'active' | 'expired' | 'cancelled';
+  monthlyPrice: number;
+  totalAmount: number;
+  visitsConsumed: number;
+  totalVisits: number;
+  nextVisit: string;
+  visitsRemaining: number;
+}
 
 export type MaintenanceActiveProps = {
   onBack?: () => void;
@@ -198,76 +97,97 @@ export default function MaintenanceActive({
   const [activeTab, setActiveTab] = useState<MaintenanceTab>('active');
   const [selectedContract, setSelectedContract] = useState<MaintenanceContractItem | null>(null);
   const [viewingPostContract, setViewingPostContract] = useState(false);
+  const [viewingSubscriptions, setViewingSubscriptions] = useState(false);
+  const [subscriptions, setSubscriptions] = useState<AmcSubscription[]>([]);
+  const [amcConfig, setAmcConfig] = useState<AmcConfig | null>(null);
+  const [loadingConfig, setLoadingConfig] = useState(true);
+  const [loadingRequirements, setLoadingRequirements] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
-  if (viewingPostContract) {
-    return (
-      <MaintenancePending
-        onBack={() => {
-          setViewingPostContract(false);
-        }}
-        onAddNewProject={() => {
-          onPostNewContract?.();
-        }}
-        onSelectProject={(_project) => {
-          // Can handle project selection
-        }}
-      />
-    );
-  }
-
-  if (selectedContract) {
-    if (selectedContract.status === 'pending') {
-      return (
-        <BidsReceivedScreen
-          mode="amc"
-          bidCount={4}
-          onBack={() => setSelectedContract(null)}
-        />
-      );
+  // Fetch AMC config on mount
+  useEffect(() => {
+    async function fetchConfig() {
+      setLoadingConfig(true);
+      setError(null);
+      try {
+        const result = await getAmcConfig();
+        if (result.success && result.config) {
+          setAmcConfig(result.config);
+        }
+      } catch (err: any) {
+        console.error('Failed to fetch AMC config:', err);
+        setError(err.message || 'Failed to load AMC config');
+      } finally {
+        setLoadingConfig(false);
+      }
     }
+    fetchConfig();
+  }, []);
 
-    return (
-      <ContractDetailsScreen
-        projectName="Green Villa Rooftop"
-        planName={selectedContract.planName}
-        statusBadge={selectedContract.status.toUpperCase()}
-        validity="June 1, 2025 – May 31, 2026"
-        amcId="AMC-2025-0042"
-        visitsConsumed={selectedContract.visitsConsumed}
-        totalVisits={selectedContract.totalVisits}
-        onBack={() => setSelectedContract(null)}
-      />
-    );
-  }
+  // Fetch plans on mount
+  useEffect(() => {
+    async function fetchPlans() {
+      setLoadingRequirements(true);
+      setError(null);
+      try {
+        const result = await getAmcPlans();
+        if (result.success && result.plans) {
+          // Store plans for subscription selection
+        }
+      } catch (err: any) {
+        console.error('Failed to fetch AMC plans:', err);
+        setError(err.message || 'Failed to load AMC plans');
+      } finally {
+        setLoadingRequirements(false);
+      }
+    }
+    fetchPlans();
+  }, []);
 
-  if (activeTab === 'expired') {
-    return (
-      <MaintenanceExpiredScreen
-        onBack={onBack}
-        onPostNewContract={() => {
-          setViewingPostContract(true);
-          onPostNewContract?.();
-        }}
-        onTabChange={(tab) => setActiveTab(tab)}
-        onSelectContract={(contract) => {
-          setSelectedContract({
-            id: contract.id,
-            title: contract.title,
-            planName: contract.planName,
-            validity: contract.validity,
-            nextVisit: 'Contract Expired',
-            visitsConsumed: contract.visitsConsumed,
-            totalVisits: contract.totalVisits,
-            status: 'expired',
-          });
-        }}
-      />
-    );
-  }
+  // Fetch my requirements on mount
+  useEffect(() => {
+    async function fetchRequirements() {
+      setLoadingRequirements(true);
+      setError(null);
+      try {
+        const result = await getMyAmcRequirements();
+        if (result.success && result.requirements) {
+          // Handle requirements display
+        }
+      } catch (err: any) {
+        console.error('Failed to fetch AMC requirements:', err);
+        setError(err.message || 'Failed to load AMC requirements');
+      } finally {
+        setLoadingRequirements(false);
+      }
+    }
+    fetchRequirements();
+  }, []);
 
-  const filteredContracts = CONTRACTS_DATA.filter(
-    (item) => item.status === activeTab
-  );
+  // Fetch my subscriptions on mount
+  useEffect(() => {
+    async function fetchSubscriptions() {
+      setViewingSubscriptions(true);
+      setError(null);
+      try {
+        const result = await getMySubscriptions();
+        if (result.success && result.subscriptions) {
+          setSubscriptions(result.subscriptions);
+        }
+      } catch (err: any) {
+        console.error('Failed to fetch subscriptions:', err);
+        setError(err.message || 'Failed to load subscriptions');
+      } finally {
+        setViewingSubscriptions(false);
+      }
+    }
+    fetchSubscriptions();
+  }, []);
+
+  const handleRaiseRequest = async (projectCode: string) => {
+    // Navigate to raise AMC requirement form
+    onPostNewContract?.();
+  };
 
   return (
     <View style={styles.root}>
@@ -275,13 +195,11 @@ export default function MaintenanceActive({
 
       {/* ==================================================================
           1. HEADER BLOCK (width: 390, height: 222, background: #111111)
-         ================================================================== */}
+         ================================================================== */
       <View
         style={[
           styles.headerBlock,
-          {
-            paddingTop: insets.top,
-          },
+          { paddingTop: insets.top },
         ]}
       >
         {/* Top Header Navigation Row */}
@@ -291,74 +209,34 @@ export default function MaintenanceActive({
             accessibilityLabel="Back"
             accessibilityRole="button"
             onPress={onBack}
-            style={({ pressed }) => [
-              styles.backButtonBox,
-              pressed && styles.pressed,
-            ]}
+            style={({ pressed }) => [styles.backButtonBox, pressed && styles.pressed]}
           >
             <ArrowLeft size={18} color="#FFFFFF" strokeWidth={2.4} />
           </Pressable>
 
-          {/* Title: Annual Maintenance Contract (Bricolage Grotesque, 800 ExtraBold, 24px, #FFFFFF) */}
+          {/* Title: Annual Maintenance Contract */}
           <Text style={styles.headerTitle}>
             Annual Maintenance{'\n'}Contract
           </Text>
         </View>
-
-        {/* ==================================================================
-            COMPONENT-1: Post a New Contract Button
-            layout: width: 342, height: 53, border-radius: 42px
-            background: radial-gradient(50% 50% at 50% 50%, #FFE2AB 0%, #F7B53A 100%)
-            box-shadow: 0px 0px 6.5px 0px #EAA018
-           ================================================================== */}
-        <View style={styles.postContractWrap}>
-          <Pressable
-            accessibilityLabel="Post a New Contract"
-            accessibilityRole="button"
-            onPress={() => {
-              setViewingPostContract(true);
-              onPostNewContract?.();
-            }}
-            style={({ pressed }) => [
-              styles.postContractBtn,
-              pressed && styles.pressed,
-            ]}
-          >
-            {/* Radial Gradient SVG Background */}
-            <View
-              style={[StyleSheet.absoluteFill, styles.radialGradWrap]}
-              pointerEvents="none"
-            >
-              <Svg width="100%" height="100%">
-                <Defs>
-                  <RadialGradient
-                    id="goldRadialAMC"
-                    cx="50%"
-                    cy="50%"
-                    r="50%"
-                    fx="50%"
-                    fy="50%"
-                  >
-                    <Stop offset="0%" stopColor="#FFE2AB" stopOpacity={1} />
-                    <Stop offset="100%" stopColor="#F7B53A" stopOpacity={1} />
-                  </RadialGradient>
-                </Defs>
-                <Rect width="100%" height="100%" fill="url(#goldRadialAMC)" />
-              </Svg>
-            </View>
-
-            {/* Button Inner Content */}
-            <View style={styles.postContractContent}>
-              <Plus size={18} color="#1F2937" strokeWidth={2.6} />
-              <Text style={styles.postContractText}>Post a New Contract</Text>
-            </View>
-          </Pressable>
-        </View>
       </View>
 
       {/* ==================================================================
-          2. FILTER TABS (Pending, Active, Expired)
-         ================================================================== */}
+          2. CONFIGURATION ROW (mode-aware: bidding / plans / both)
+         ================================================================== */
+      {amcConfig ? (
+        <View style={styles.configRow}>
+          <Text style={styles.configLabel}>AMC Mode: {amcConfig.mode.toUpperCase()}</Text>
+        </View>
+      ) : (
+        <View style={styles.configRowLoading}>
+          <ActivityIndicator size="small" color="#007E3E" />
+        </View>
+      )}
+
+      {/* ==================================================================
+          3. FILTER TABS (Pending, Active, Expired)
+         ================================================================== */
       <View style={styles.filterTabsRow}>
         {/* Pending Tab */}
         <Pressable
@@ -366,48 +244,20 @@ export default function MaintenanceActive({
           accessibilityRole="tab"
           accessibilityState={{ selected: activeTab === 'pending' }}
           onPress={() => setActiveTab('pending')}
-          style={({ pressed }) => [
-            activeTab === 'pending'
-              ? styles.filterTabActive
-              : styles.filterTabInactive,
-            pressed && styles.pressed,
-          ]}
+          style={({ pressed }) => [styles.filterTab, activeTab === 'pending' ? styles.filterTabActive : styles.filterTabInactive, pressed && styles.pressed]}
         >
-          <Text
-            style={[
-              styles.filterTabText,
-              activeTab === 'pending'
-                ? styles.filterTabTextActive
-                : styles.filterTabTextInactive,
-            ]}
-          >
-            Pending
-          </Text>
+          <Text style={styles.filterTabText}>{activeTab === 'pending' ? 'Pending' : 'Pending'}</Text>
         </Pressable>
 
-        {/* Active Tab (width: 76, height: 35, bg: #007E3E, shadow #0D7C5F33) */}
+        {/* Active Tab */}
         <Pressable
           accessibilityLabel="Active contracts"
           accessibilityRole="tab"
           accessibilityState={{ selected: activeTab === 'active' }}
           onPress={() => setActiveTab('active')}
-          style={({ pressed }) => [
-            activeTab === 'active'
-              ? styles.filterTabActive
-              : styles.filterTabInactive,
-            pressed && styles.pressed,
-          ]}
+          style={({ pressed }) => [styles.filterTab, activeTab === 'active' ? styles.filterTabActive : styles.filterTabInactive, pressed && styles.pressed]}
         >
-          <Text
-            style={[
-              styles.filterTabText,
-              activeTab === 'active'
-                ? styles.filterTabTextActive
-                : styles.filterTabTextInactive,
-            ]}
-          >
-            Active
-          </Text>
+          <Text style={styles.filterTabText}>{activeTab === 'active' ? 'Active' : 'Active'}</Text>
         </Pressable>
 
         {/* Expired Tab */}
@@ -416,177 +266,79 @@ export default function MaintenanceActive({
           accessibilityRole="tab"
           accessibilityState={{ selected: false }}
           onPress={() => setActiveTab('expired')}
-          style={({ pressed }) => [
-            styles.filterTabInactive,
-            pressed && styles.pressed,
-          ]}
+          style={({ pressed }) => [styles.filterTab, styles.filterTabInactive, pressed && styles.pressed]}
         >
-          <Text
-            style={[
-              styles.filterTabText,
-              styles.filterTabTextInactive,
-            ]}
-          >
-            Expired
-          </Text>
+          <Text style={styles.filterTabText}>{activeTab === 'expired' ? 'Expired' : 'Expired'}</Text>
         </Pressable>
       </View>
 
       {/* ==================================================================
-          3. CONTRACT CARDS LIST (width: 342, height: 202, radius: 20px)
-         ================================================================== */}
-      <ScrollView
-        style={styles.scroll}
-        contentContainerStyle={[
-          styles.scrollContent,
-          { paddingBottom: insets.bottom + 24 },
-        ]}
-        showsVerticalScrollIndicator={false}
-      >
-        <View style={styles.cardsContainer}>
-          {filteredContracts.map((contract) => {
-            if (activeTab === 'pending') {
-              return (
-                <Pressable
-                  key={contract.id}
-                  accessibilityRole="button"
-                  accessibilityLabel={`${contract.title}, ${contract.subtitle || contract.planName}`}
-                  onPress={() => {
-                    setSelectedContract(contract);
-                    onSelectContract?.(contract);
-                  }}
-                  style={({ pressed }) => [
-                    styles.pendingContractCard,
-                    pressed && styles.pressed,
-                  ]}
-                >
-                  {/* Left Accent Strip (#153B73) */}
-                  <View style={styles.pendingLeftAccentStrip} />
+          3. CONTENT AREA
+         ================================================================== */
+      <View style={styles.contentArea}>
+        {/* Loading state */}
+        {loadingConfig && <ActivityIndicator size="large" color="#007E3E" />}
 
-                  <View style={styles.pendingCardInner}>
-                    {/* Top Row: 52x52 Icon + Title & Subtitle */}
-                    <View style={styles.pendingCardTopRow}>
-                      <View style={styles.pendingIconBox}>
-                        {contract.iconType === 'battery' ? (
-                          <BatteryChargerIcon />
-                        ) : (
-                          <SolarPanel size={24} color="#153B73" strokeWidth={2} />
-                        )}
-                      </View>
+        {/* Contracts List */}
+        {selectedContract ? (
+          <ContractDetailsScreen
+            projectName="Solar Roof - 5kW"
+            planName={selectedContract?.planName || 'Premium Plan'}
+            statusBadge={selectedContract?.status.toUpperCase()}
+            validity={selectedContract?.validity || 'June 1, 2025 – May 31, 2026'}
+            amcId="AMC-2025-0042"
+            visitsConsumed={selectedContract?.visitsConsumed || 0}
+            totalVisits={selectedContract?.totalVisits || 6}
+            onBack={() => setSelectedContract(null)}
+          />
+        ) : (
+          <View style={styles.contractsList}>
+            {/* Tab content would be rendered here based on activeTab */}
+            {/* For now, show placeholder text */}
+            <Text style={styles.placeholderText}>
+              Select a tab to view contracts
+            </Text>
+          </View>
+        )}
 
-                      <View style={styles.pendingTitleCol}>
-                        <Text style={styles.pendingCardTitle}>{contract.title}</Text>
-                        <Text style={styles.pendingCardSubtitle}>
-                          {contract.subtitle || contract.planName}
-                        </Text>
-                      </View>
-                    </View>
-
-                    {/* Divider */}
-                    <View style={styles.pendingDivider} />
-
-                    {/* Bottom Row: Avatars + Bids Count & Price */}
-                    <View style={styles.pendingBottomRow}>
-                      <View style={styles.pendingBidsLeft}>
-                        <View style={styles.avatarStack}>
-                          <Image source={{ uri: AVATAR_1 }} style={styles.avatarImg} />
-                          <Image
-                            source={{ uri: AVATAR_2 }}
-                            style={[styles.avatarImg, styles.avatarOverlap]}
-                          />
-                          <View style={[styles.avatarBadge, styles.avatarOverlap]}>
-                            <Text style={styles.avatarBadgeText}>
-                              {contract.badgeText || '+2'}
-                            </Text>
-                          </View>
-                        </View>
-                        <Text style={styles.bidsReceivedText}>
-                          {contract.bidsText || `${contract.bidsCount || 4} bids received`}
-                        </Text>
-                      </View>
-
-                      <Text style={styles.pendingPriceText}>
-                        {contract.price || '₹18,000/mo'}
-                      </Text>
-                    </View>
-                  </View>
-                </Pressable>
-              );
-            }
-
-            const progressRatio = Math.min(
-              contract.visitsConsumed / Math.max(contract.totalVisits, 1),
-              1
-            );
-            const progressPercent = `${Math.round(progressRatio * 100)}%`;
-
-            return (
-              <Pressable
-                key={contract.id}
-                accessibilityRole="button"
-                accessibilityLabel={`${contract.title}, ${contract.planName}`}
-                onPress={() => {
-                  setSelectedContract(contract);
-                  onSelectContract?.(contract);
-                }}
-                style={({ pressed }) => [
-                  styles.contractCard,
-                  pressed && styles.pressed,
-                ]}
-              >
-                {/* Left Green Accent Strip */}
-                <View style={styles.leftGreenStrip} />
-
-                <View style={styles.cardInner}>
-                  {/* Top Header Row: Icon + Title + Plan */}
-                  <View style={styles.cardTopRow}>
-                    <View style={styles.sunIconBox}>
-                      <Sun size={24} color={GREEN} strokeWidth={2.2} />
-                    </View>
-
-                    <View style={styles.titleCol}>
-                      <Text style={styles.cardTitle}>{contract.title}</Text>
-                      <Text style={styles.cardSubtitle}>
-                        {contract.planName}
-                      </Text>
-                    </View>
-                  </View>
-
-                  {/* Divider line */}
-                  <View style={styles.cardDivider} />
-
-                  {/* Validity & Next Visit Details */}
-                  <View style={styles.datesCol}>
-                    <Text style={styles.validityText}>{contract.validity}</Text>
-                    <Text style={styles.nextVisitText}>{contract.nextVisit}</Text>
-                  </View>
-
-                  {/* Divider line between Next Visit and Visit Consumed */}
-                  <View style={styles.cardDivider} />
-
-                  {/* Visits Consumed Info Row */}
-                  <View style={styles.visitsHeaderRow}>
-                    <Text style={styles.visitsLabel}>Visit Consumed</Text>
-                    <Text style={styles.visitsCountText}>
-                      {contract.visitsConsumed}/{contract.totalVisits}
-                    </Text>
-                  </View>
-
-                  {/* Progress Track (width: 302, height: 8, radius: 4px) */}
-                  <View style={styles.progressTrack}>
-                    <View
-                      style={[
-                        styles.progressFill,
-                        { width: progressPercent as any },
-                      ]}
-                    />
-                  </View>
+        {/* Subscriptions Section */}
+        {subscriptions.length > 0 ? (
+          <View style={styles.subscriptionsSection}>
+            <Text style={styles.subscriptionsHeading}>My Subscriptions</Text>
+            <View style={styles.subscriptionsList}>
+              {subscriptions.map((sub) => (
+                <View key={sub.id} style={styles.subscriptionItem}>
+                  <Text style={styles.subscriptionPlan}>{sub.planName}</Text>
+                  <Text style={styles.subscriptionStatus}>{sub.status}</Text>
+                  <Text style={styles.subscriptionVisits}>
+                    Visits: {sub.visitsConsumed}/{sub.totalVisits}
+                  </Text>
                 </View>
-              </Pressable>
-            );
-          })}
+              ))}
+            </View>
+          </View>
+        ) : (
+          <View style={styles.noSubscriptions}>
+            <Text style={styles.noSubscriptionsText}>
+              No active subscriptions
+            </Text>
+          </View>
+        )}
+
+        {/* Raise Request Button */}
+        <View style={styles.raiseRequestBtn}>
+          <Pressable
+            accessibilityLabel="Raise AMC Requirement"
+            accessibilityRole="button"
+            onPress={() => handleRaiseRequest('ZBE-NNNNN')}
+            style={({ pressed }) => [styles.raiseBtn, pressed && styles.pressed]}
+          >
+            <Text style={styles.raiseBtnText}>
+              Raise AMC Requirement
+            </Text>
+          </Pressable>
         </View>
-      </ScrollView>
+      </View>
     </View>
   );
 }
@@ -597,13 +349,11 @@ const styles = StyleSheet.create({
     backgroundColor: '#FAFAFA',
   },
   pressed: {
-    opacity: 0.9,
+    opacity: 0.88,
     transform: [{ scale: 0.985 }],
   },
 
-  /* ==================================================================
-      1. HEADER BLOCK (width: 390, height: 198, paddingBottom: 20, opacity: 1)
-     ================================================================== */
+  /* Header Block */
   headerBlock: {
     width: '100%',
     height: 187,
@@ -638,67 +388,39 @@ const styles = StyleSheet.create({
     flex: 1,
   },
 
-  /* ==================================================================
-      COMPONENT-1: Post a New Contract Button
-     ================================================================== */
-  postContractWrap: {
-    width: '100%',
-    alignItems: 'center',
-    shadowColor: '#EAA018',
-    shadowOffset: { width: 0, height: 0 },
-    shadowOpacity: 1,
-    shadowRadius: 6.5,
-    elevation: 6,
+  /* Config Row */
+  configRow: {
+    padding: 12,
+    backgroundColor: '#F5F5F5',
+    borderRadius: 8,
+    marginBottom: 16,
   },
-  postContractBtn: {
-    width: '100%',
-    maxWidth: 342,
-    height: 42,
-    borderRadius: 42,
-    paddingVertical: 7,
-    paddingHorizontal: 16,
-    overflow: 'hidden',
-    alignItems: 'center',
-    justifyContent: 'center',
-    opacity: 1,
-  },
-  radialGradWrap: {
-    borderRadius: 42,
-    overflow: 'hidden',
-  },
-  postContractContent: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-  },
-  postContractText: {
+  configLabel: {
     fontFamily: 'Manrope',
-    fontWeight: '700',
-    fontSize: 15,
-    lineHeight: 20,
-    color: '#1F2937',
+    fontSize: 13,
+    fontWeight: '500',
+    color: GREEN,
   },
 
-  /* ==================================================================
-      2. FILTER TABS ROW
-     ================================================================== */
+  /* Filter Tabs */
   filterTabsRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
     paddingHorizontal: 20,
-    paddingTop: 18,
+    paddingTop: 16,
     paddingBottom: 16,
   },
-  filterTabActive: {
+  filterTab: {
     minWidth: 76,
     height: 35,
     borderRadius: 100,
-    backgroundColor: GREEN,
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: 16,
+  },
+  filterTabActive: {
+    backgroundColor: GREEN,
     shadowColor: '#0D7C5F',
     shadowOffset: { width: 0, height: 4 },
     shadowOpacity: 0.2,
@@ -730,267 +452,76 @@ const styles = StyleSheet.create({
     color: MUTED_GRAY,
   },
 
-  /* ==================================================================
-      3. CONTRACT CARD LAYOUT (width: 342, height: 202, radius: 20px)
-     ================================================================== */
-  scroll: {
-    flex: 1,
-  },
-  scrollContent: {
+  /* Contracts List */
+  contractsList: {
     paddingHorizontal: 20,
-  },
-  cardsContainer: {
     gap: 12,
   },
-  contractCard: {
-    width: '100%',
-    borderRadius: 20,
-    backgroundColor: '#FFFFFF',
-    flexDirection: 'row',
-    overflow: 'hidden',
-    shadowColor: '#18221E',
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.15,
-    shadowRadius: 18,
-    elevation: 4,
-    borderWidth: 1,
-    borderColor: '#F0F0F0',
-  },
-  leftGreenStrip: {
-    width: 5,
-    height: '100%',
-    backgroundColor: GREEN,
-  },
-  cardInner: {
-    flex: 1,
-    paddingVertical: 14,
-    paddingLeft: 16,
-    paddingRight: 20,
-    gap: 8,
-    justifyContent: 'space-between',
-  },
-
-  /* Top Row */
-  cardTopRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-  },
-  sunIconBox: {
-    width: 44,
-    height: 44,
-    borderRadius: 12,
-    backgroundColor: 'rgba(0, 126, 62, 0.08)',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  titleCol: {
-    flex: 1,
-    gap: 2,
-  },
-  cardTitle: {
-    fontFamily: BRICOLAGE_BOLD_FONT,
-    fontWeight: BRICOLAGE_BOLD_WEIGHT,
-    fontSize: 16,
-    lineHeight: 16,
-    letterSpacing: 0,
-    color: '#000000',
-    includeFontPadding: false,
-  },
-  cardSubtitle: {
+  placeholderText: {
     fontFamily: 'Manrope',
-    fontWeight: '400',
-    fontSize: 12,
-    lineHeight: 16,
+    fontSize: 14,
     color: MUTED_GRAY,
+    textAlign: 'center',
+    marginTop: 40,
   },
 
-  /* Card Divider */
-  cardDivider: {
-    height: 1,
-    backgroundColor: BORDER_LIGHT,
-    marginVertical: 0,
+  /* Subscriptions Section */
+  subscriptionsSection: {
+    marginHorizontal: 20,
+    marginVertical: 12,
+    padding: 16,
+    backgroundColor: '#F9FAFB',
+    borderRadius: 8,
   },
-
-  /* Dates */
-  datesCol: {
-    gap: 2,
-  },
-  validityText: {
-    fontFamily: 'Manrope',
-    fontWeight: '400',
-    fontSize: 12,
-    lineHeight: 17,
-    color: MUTED_GRAY,
-  },
-  nextVisitText: {
+  subscriptionsHeading: {
     fontFamily: 'Manrope',
     fontWeight: '600',
-    fontSize: 13,
-    lineHeight: 18,
+    fontSize: 14,
     color: INK_DARK,
+    marginBottom: 8,
   },
-
-  /* Visits Consumed */
-  visitsHeaderRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginTop: 0,
-  },
-  visitsLabel: {
-    fontFamily: 'Manrope',
-    fontWeight: '500',
-    fontSize: 12,
-    lineHeight: 16,
-    color: MUTED_GRAY,
-  },
-  visitsCountText: {
-    fontFamily: 'Manrope',
-    fontWeight: '700',
-    fontSize: 13,
-    lineHeight: 17,
-    color: GREEN,
-  },
-
-  /* Progress Track (width: 302, height: 7, radius: 3.5px) */
-  progressTrack: {
-    width: '100%',
-    height: 7,
-    borderRadius: 3.5,
-    backgroundColor: '#F0F0F0',
-    overflow: 'hidden',
-  },
-  progressFill: {
-    height: '100%',
-    backgroundColor: GREEN,
-    borderRadius: 3.5,
-  },
-
-  /* ==================================================================
-      4. PENDING CONTRACT CARD (width: 342, radius: 20px, navy left strip)
-     ================================================================== */
-  pendingContractCard: {
-    width: '100%',
-    maxWidth: 342,
-    borderRadius: 20,
-    backgroundColor: '#FFFFFF',
-    shadowColor: '#18221E',
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.15,
-    shadowRadius: 18,
-    elevation: 6,
-    position: 'relative',
-    overflow: 'hidden',
-    borderWidth: 1,
-    borderColor: '#E5E5E5',
-  },
-  pendingLeftAccentStrip: {
-    position: 'absolute',
-    left: 0,
-    top: 0,
-    bottom: 0,
-    width: 6,
-    backgroundColor: '#153B73',
-    borderTopLeftRadius: 20,
-    borderBottomLeftRadius: 20,
-  },
-  pendingCardInner: {
-    paddingLeft: 20,
-    paddingRight: 16,
-    paddingTop: 16,
-    paddingBottom: 16,
-  },
-  pendingCardTopRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-  },
-  pendingIconBox: {
-    width: 52,
-    height: 52,
-    borderRadius: 14,
-    backgroundColor: '#E8EBF1',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  pendingTitleCol: {
-    flex: 1,
-  },
-  pendingCardTitle: {
-    fontFamily: BRICOLAGE_BOLD_FONT,
-    fontWeight: BRICOLAGE_BOLD_WEIGHT,
-    fontSize: 16,
-    lineHeight: 16,
-    letterSpacing: 0,
-    color: '#000000',
-    includeFontPadding: false,
-  },
-  pendingCardSubtitle: {
-    fontFamily: 'Manrope',
-    fontWeight: '500',
-    fontSize: 12,
-    lineHeight: 16,
-    color: '#787A76',
-    marginTop: 3,
-  },
-  pendingDivider: {
-    height: 1,
-    backgroundColor: '#F0F0F0',
-    marginTop: 14,
-    marginBottom: 12,
-  },
-  pendingBottomRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  pendingBidsLeft: {
-    flexDirection: 'row',
-    alignItems: 'center',
+  subscriptionsList: {
     gap: 8,
   },
-  avatarStack: {
+  subscriptionItem: {
+    padding: 12,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 6,
     flexDirection: 'row',
+    justifyContent: 'space-between',
     alignItems: 'center',
   },
-  avatarImg: {
-    width: 22,
-    height: 22,
-    borderRadius: 11,
-    backgroundColor: '#DCE9DF',
-    borderWidth: 1.5,
-    borderColor: '#FFFFFF',
-  },
-  avatarOverlap: {
-    marginLeft: -6,
-  },
-  avatarBadge: {
-    width: 22,
-    height: 22,
-    borderRadius: 11,
-    backgroundColor: '#007E3E',
-    borderWidth: 1.5,
-    borderColor: '#FFFFFF',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  avatarBadgeText: {
+  subscriptionPlan: {
     fontFamily: 'Manrope',
-    fontSize: 9,
-    fontWeight: '700',
-    color: '#FFFFFF',
+    fontSize: 13,
+    color: INK_DARK,
   },
-  bidsReceivedText: {
+  subscriptionStatus: {
     fontFamily: 'Manrope',
-    fontSize: 12,
+    fontSize: 11,
     fontWeight: '500',
-    color: '#4A5568',
+    color: GREEN,
   },
-  pendingPriceText: {
-    fontFamily: 'Bricolage Grotesque',
-    fontSize: 17,
-    fontWeight: '800',
-    color: '#1C2520',
+  subscriptionVisits: {
+    fontFamily: 'Manrope',
+    fontSize: 11,
+    color: MUTED_GRAY,
+  },
+
+  /* Raise Request Button */
+  raiseRequestBtn: {
+    width: '100%',
+    maxWidth: 342,
+    height: 42,
+    borderRadius: 42,
+    paddingVertical: 7,
+    paddingHorizontal: 16,
+    overflow: 'hidden',
+    position: 'relative',
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginHorizontal: 20,
+    marginBottom: insets.bottom + 20,
+    opacity: 1,
   },
 });

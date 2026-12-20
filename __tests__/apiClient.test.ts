@@ -305,6 +305,7 @@ describe('ZBE API Client & Networking Layer', () => {
       post('/auth/send-otp', { phone: '9999999999' }, { auth: false }),
     ).rejects.toMatchObject({
       status: 429,
+      code: 'RATE_LIMITED',
       message: 'Too many attempts, try later',
       retryAfter: 45,
     });

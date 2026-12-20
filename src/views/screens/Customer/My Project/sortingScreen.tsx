@@ -8,6 +8,7 @@ import {
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import type { CustomerBidSort } from '../../../../api/bids';
 
 const GREEN = '#007E3E';
 const INK_MUTED = '#3E3E3E';
@@ -41,18 +42,34 @@ const MANROPE_BOLD_WEIGHT = Platform.select<'700' | undefined>({
 });
 
 export type SortOptionItem = {
-  id: string;
+  id: CustomerBidSort;
   label: string;
 };
 
 export const SORT_OPTIONS: SortOptionItem[] = [
-  { id: 'newest_1', label: 'Newest Bids' },
-  { id: 'recommended', label: 'Recommended' },
-  { id: 'lowest_bid', label: 'Lowest Bid' },
-  { id: 'highest_rated', label: 'Highest Rated' },
-  { id: 'fastest_install', label: 'Fastest Installation' },
-  { id: 'newest_2', label: 'Newest Bids' },
+  { id: 'price', label: 'Lowest Bid' },
+  { id: 'rating', label: 'Highest Rated' },
+  { id: 'timeline', label: 'Fastest Installation' },
+  { id: 'experience', label: 'Most Experienced' },
 ];
+
+export function toApiBidSort(option?: string): CustomerBidSort | undefined {
+  switch (option) {
+    case 'price':
+    case 'lowest_bid':
+      return 'price';
+    case 'rating':
+    case 'highest_rated':
+      return 'rating';
+    case 'timeline':
+    case 'fastest_install':
+      return 'timeline';
+    case 'experience':
+      return 'experience';
+    default:
+      return undefined;
+  }
+}
 
 export type SortingScreenProps = {
   visible: boolean;
@@ -64,7 +81,7 @@ export type SortingScreenProps = {
 
 export default function SortingScreen({
   visible,
-  selectedOption = 'newest_1',
+  selectedOption = 'price',
   onSelectOption,
   onClose,
   onContinue,

@@ -9,6 +9,31 @@ export interface StatusStyle {
 }
 
 const STATUS_MAP: Record<string, StatusStyle> = {
+  submitted: {
+    label: 'Submitted',
+    color: '#B45309',
+    backgroundColor: '#FEF3C7',
+  },
+  needs_changes: {
+    label: 'Needs Changes',
+    color: '#C2410C',
+    backgroundColor: '#FFEDD5',
+  },
+  awaiting_estimation: {
+    label: 'Awaiting Estimation',
+    color: '#0369A1',
+    backgroundColor: '#E0F2FE',
+  },
+  open_for_bidding: {
+    label: 'Open for Bidding',
+    color: '#007E3E',
+    backgroundColor: '#E8F7EF',
+  },
+  bidding_closed: {
+    label: 'Bidding Closed',
+    color: '#4B5563',
+    backgroundColor: '#F3F4F6',
+  },
   pending: {
     label: 'Pending',
     color: '#B45309',
@@ -78,6 +103,41 @@ const STATUS_MAP: Record<string, StatusStyle> = {
     label: 'Paid',
     color: '#007E3E',
     backgroundColor: '#DCFCE7',
+  },
+  verified: {
+    label: 'Verified',
+    color: '#007E3E',
+    backgroundColor: '#DCFCE7',
+  },
+  confirmed: {
+    label: 'Confirmed',
+    color: '#007E3E',
+    backgroundColor: '#DCFCE7',
+  },
+  released: {
+    label: 'Released',
+    color: '#0369A1',
+    backgroundColor: '#E0F2FE',
+  },
+  processing: {
+    label: 'Processing',
+    color: '#B45309',
+    backgroundColor: '#FEF3C7',
+  },
+  proof_submitted: {
+    label: 'Proof Submitted',
+    color: '#0369A1',
+    backgroundColor: '#E0F2FE',
+  },
+  failed: {
+    label: 'Failed',
+    color: '#B91C1C',
+    backgroundColor: '#FEE2E2',
+  },
+  refunded: {
+    label: 'Refunded',
+    color: '#4B5563',
+    backgroundColor: '#F3F4F6',
   },
   open: {
     label: 'Open',

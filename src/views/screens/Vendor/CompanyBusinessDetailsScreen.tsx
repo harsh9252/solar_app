@@ -21,6 +21,16 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import AppButton from '../../components/common/AppButton';
 import LocationPickerModal from '../../components/common/LocationPickerModal';
+import StatusBanner from '../../components/common/StatusBanner';
+import {
+  getCachedVendorProfile,
+  getVendorErrorMessage,
+  getVendorProfile,
+  GSTIN_REGEX,
+  PAN_REGEX,
+  updateCompany,
+} from '../../../api/vendor';
+import { fieldErrors } from '../../../api/errors';
 
 const GREEN = '#007E3E';
 
@@ -40,10 +50,9 @@ function isValidEmail(v: string) {
   return /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/.test(v.trim());
 }
 function isValidGst(v: string) {
-  // Indian GST: 15 chars — 2 digits + 5 letters + 4 digits + 1 letter + 1 digit/letter + Z + 1 alphanumeric
-  return /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/.test(
-    v.trim().toUpperCase(),
-  );
+  const upper = v.trim().toUpperCase();
+  if (!GSTIN_REGEX.test(upper)) return false;
+  return PAN_REGEX.test(upper.slice(2, 12));
 }
 function isLettersOnly(v: string) {
   return /^[\p{L}\s.-]+$/u.test(v.trim());
@@ -118,6 +127,7 @@ function FieldInput({
         {icon && <View style={styles.inputIcon}>{icon}</View>}
         <TextInput
           ref={resolvedRef}
+          accessibilityLabel={label}
           style={styles.input}
           value={value}
           onChangeText={onChangeText}
@@ -188,7 +198,40 @@ export default function CompanyBusinessDetailsScreen({
   const [state, setState]                   = useState('');
   const [pincode, setPincode]               = useState('');
   const [errors, setErrors]                 = useState<FieldErrors>({});
+  const [submitting, setSubmitting]         = useState(false);
+  const [apiError, setApiError]             = useState<string | null>(null);
   const [locationPickerMode, setLocationPickerMode] = useState<'state' | 'city' | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    const applyProfile = (profile: ReturnType<typeof getCachedVendorProfile>) => {
+      if (!profile || !active) return;
+      if (profile.gstNumber) setGstNumber(prev => prev || String(profile.gstNumber).toUpperCase());
+      if (profile.companyName) setCompanyName(prev => prev || String(profile.companyName));
+      if (profile.contactEmail) setBusinessEmail(prev => prev || String(profile.contactEmail));
+      if (profile.mobileNumber) {
+        const digits = String(profile.mobileNumber).replace(/^\+?91/, '').replace(/\D/g, '').slice(-10);
+        if (digits) setMobileNumber(prev => prev || digits);
+      }
+      if (profile.address) setBusinessAddress(prev => prev || String(profile.address));
+      if (profile.city) setCity(prev => prev || String(profile.city));
+      if (profile.state) setState(prev => prev || String(profile.state));
+      if (profile.pincode) setPincode(prev => prev || String(profile.pincode));
+    };
+
+    const cached = getCachedVendorProfile();
+    if (cached) {
+      applyProfile(cached);
+    } else {
+      getVendorProfile()
+        .then(p => applyProfile(p))
+        .catch(() => {});
+    }
+
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const performScrollToKey = (key: keyof CompanyDetails | null) => {
     if (!key) {
@@ -298,7 +341,8 @@ export default function CompanyBusinessDetailsScreen({
     return e;
   };
 
-  const handleContinue = () => {
+  const handleContinue = async () => {
+    if (submitting) return;
     Keyboard.dismiss();
     const errs = validate();
     if (Object.keys(errs).length > 0) {
@@ -306,7 +350,10 @@ export default function CompanyBusinessDetailsScreen({
       return;
     }
     setErrors({});
-    onContinue?.({
+    setApiError(null);
+    setSubmitting(true);
+
+    const payload: CompanyDetails = {
       gstNumber: gstNumber.trim().toUpperCase(),
       companyName: companyName.trim(),
       businessEmail: businessEmail.trim(),
@@ -315,7 +362,53 @@ export default function CompanyBusinessDetailsScreen({
       city: city.trim(),
       state: state.trim(),
       pincode: pincode.trim(),
-    });
+    };
+
+    try {
+      await updateCompany({
+        companyName: payload.companyName,
+        gstNumber: payload.gstNumber,
+        panNumber: payload.gstNumber.slice(2, 12),
+        address: payload.businessAddress,
+        city: payload.city,
+        state: payload.state,
+        pincode: payload.pincode,
+        contactEmail: payload.businessEmail,
+        mobileNumber: payload.mobileNumber,
+      });
+      onContinue?.(payload);
+    } catch (err) {
+      const mapped = fieldErrors(err);
+      const nextErrors: FieldErrors = {};
+      if (mapped.gstNumber || mapped.gst_number || mapped.gst) {
+        nextErrors.gstNumber = mapped.gstNumber ?? mapped.gst_number ?? mapped.gst;
+      }
+      if (mapped.companyName || mapped.company_name) {
+        nextErrors.companyName = mapped.companyName ?? mapped.company_name;
+      }
+      if (mapped.contactEmail || mapped.contact_email || mapped.businessEmail || mapped.email) {
+        nextErrors.businessEmail =
+          mapped.contactEmail ?? mapped.contact_email ?? mapped.businessEmail ?? mapped.email;
+      }
+      if (mapped.mobileNumber || mapped.mobile_number || mapped.phone) {
+        nextErrors.mobileNumber = mapped.mobileNumber ?? mapped.mobile_number ?? mapped.phone;
+      }
+      if (mapped.address || mapped.businessAddress || mapped.business_address) {
+        nextErrors.businessAddress =
+          mapped.address ?? mapped.businessAddress ?? mapped.business_address;
+      }
+      if (mapped.city) nextErrors.city = mapped.city;
+      if (mapped.state) nextErrors.state = mapped.state;
+      if (mapped.pincode) nextErrors.pincode = mapped.pincode;
+
+      if (Object.keys(nextErrors).length > 0) {
+        setErrors(nextErrors);
+      } else {
+        setApiError(getVendorErrorMessage(err));
+      }
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -591,6 +684,15 @@ export default function CompanyBusinessDetailsScreen({
             />
           </View>
 
+          {apiError ? (
+            <StatusBanner
+              message={apiError}
+              variant="error"
+              onDismiss={() => setApiError(null)}
+              style={{ marginTop: 12 }}
+            />
+          ) : null}
+
           {/* Continue Button */}
           <View
             style={[
@@ -602,6 +704,8 @@ export default function CompanyBusinessDetailsScreen({
               accessibilityLabel="Continue"
               height={48}
               title="Continue"
+              loading={submitting}
+              disabled={submitting}
               onPress={handleContinue}
             />
           </View>

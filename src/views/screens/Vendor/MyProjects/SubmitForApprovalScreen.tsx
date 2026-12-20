@@ -1,5 +1,6 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
+  ActivityIndicator,
   Platform,
   View,
   Text,
@@ -14,6 +15,14 @@ import {
   Check,
   Upload,
 } from 'lucide-react-native';
+import {
+  getProjectErrorMessage,
+  ProjectDetail,
+  uploadProjectDocuments,
+} from '../../../../api/projects';
+import { pickDocument } from '../../../../api/upload';
+import { useMutation } from '../../../../hooks/useMutation';
+import StatusBanner from '../../../components/common/StatusBanner';
 
 const GREEN = '#007E3E';
 const TEXT_DARK = '#141414';
@@ -33,19 +42,57 @@ const BRICOLAGE_BOLD_WEIGHT = Platform.select<'700' | undefined>({
 });
 
 export interface SubmitForApprovalScreenProps {
+  projectCode?: string;
   onBack?: () => void;
   onNo?: () => void;
   onYesContinue?: () => void;
   onUploadDocuments?: () => void;
+  onUploaded?: (updated: ProjectDetail) => void;
 }
 
 export default function SubmitForApprovalScreen({
+  projectCode,
   onBack,
   onNo,
   onYesContinue,
   onUploadDocuments,
+  onUploaded,
 }: SubmitForApprovalScreenProps) {
   const insets = useSafeAreaInsets();
+  const [uploadMsg, setUploadMsg] = useState<string | null>(null);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+
+  const uploadMutation = useMutation(
+    (payload: { photos: Awaited<ReturnType<typeof pickDocument>>; files: Awaited<ReturnType<typeof pickDocument>> }) =>
+      uploadProjectDocuments(projectCode || '', payload),
+    {
+      onSuccess: updated => {
+        setUploadError(null);
+        setUploadMsg('Documents uploaded successfully.');
+        onUploaded?.(updated);
+      },
+      onError: err => {
+        setUploadError(getProjectErrorMessage(err));
+      },
+    },
+  );
+
+  const handleUploadPress = async () => {
+    onUploadDocuments?.();
+    if (!projectCode || uploadMutation.loading) return;
+    setUploadError(null);
+    setUploadMsg(null);
+    try {
+      const picked = await pickDocument({ allowMultiple: true });
+      if (picked.length > 0) {
+        const photos = picked.filter(f => f.type.startsWith('image/'));
+        const files = picked.filter(f => !f.type.startsWith('image/'));
+        await uploadMutation.mutate({ photos, files });
+      }
+    } catch (err) {
+      setUploadError(getProjectErrorMessage(err));
+    }
+  };
 
   return (
     <View style={styles.root}>
@@ -151,18 +198,40 @@ export default function SubmitForApprovalScreen({
             </View>
           </View>
 
+          {uploadError ? (
+            <StatusBanner
+              message={uploadError}
+              variant="error"
+              onDismiss={() => setUploadError(null)}
+            />
+          ) : null}
+          {uploadMsg ? (
+            <StatusBanner
+              message={uploadMsg}
+              variant="success"
+              onDismiss={() => setUploadMsg(null)}
+            />
+          ) : null}
+
           {/* Upload Photo & Documents Button */}
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Upload Photo & Documents"
-            onPress={onUploadDocuments}
+            disabled={uploadMutation.loading}
+            onPress={handleUploadPress}
             style={({ pressed }) => [
               styles.uploadDocsBtn,
               pressed && styles.uploadDocsBtnPressed,
             ]}
           >
-            <Upload size={16} color={GREEN} strokeWidth={2.4} />
-            <Text style={styles.uploadDocsBtnText}>Upload Photo & Documents</Text>
+            {uploadMutation.loading ? (
+              <ActivityIndicator size="small" color={GREEN} />
+            ) : (
+              <>
+                <Upload size={16} color={GREEN} strokeWidth={2.4} />
+                <Text style={styles.uploadDocsBtnText}>Upload Photo & Documents</Text>
+              </>
+            )}
           </Pressable>
         </View>
 

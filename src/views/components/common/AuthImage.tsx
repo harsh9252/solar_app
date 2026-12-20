@@ -37,10 +37,15 @@ export default function AuthImage({
   onError,
   ...rest
 }: AuthImageProps) {
+  const sourceUri = isUriSource(source) ? source.uri : undefined;
   const [failed, setFailed] = useState(false);
   const [tokenReady, setTokenReady] = useState(() =>
     Boolean(authHeadersSync().Authorization),
   );
+
+  useEffect(() => {
+    setFailed(false);
+  }, [sourceUri]);
 
   useEffect(() => {
     let active = true;

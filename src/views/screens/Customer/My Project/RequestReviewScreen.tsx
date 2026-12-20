@@ -76,6 +76,7 @@ export type RequestReviewScreenProps = {
   estimatedSavings?: string;
   subsidyAmount?: string;
   subsidyScheme?: string;
+  projectCode?: string;
 };
 
 function GaugeMeter({ size = '10 kWp' }: { size?: string }) {
@@ -250,7 +251,9 @@ export default function RequestReviewScreen({
           onPress={onAccept}
           style={({ pressed }) => [styles.actionButton, pressed && styles.pressed]}
         >
-          <Text style={styles.actionButtonText}>Accept & Continue to Bidding</Text>
+          <Text style={styles.actionButtonText}>
+            Accept & Continue to Bidding
+          </Text>
         </Pressable>
       </View>
     </View>
@@ -539,4 +542,3 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
   },
 });
-

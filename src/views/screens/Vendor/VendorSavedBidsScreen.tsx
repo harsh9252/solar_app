@@ -1,9 +1,7 @@
-import React, { useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import {
-  Image,
   Platform,
   Pressable,
-  ScrollView,
   StatusBar,
   StyleSheet,
   Text,
@@ -11,6 +9,18 @@ import {
 } from 'react-native';
 import { ArrowLeft, Bookmark, CalendarClock, Clock } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import {
+  getBidErrorMessage,
+  getDeadlineInfo,
+  getSavedOpportunities,
+  saveOpportunity,
+  unsaveOpportunity,
+  type VendorOpportunity,
+} from '../../../api/bids';
+import { usePaged } from '../../../hooks/usePaged';
+import { useVendorStatus } from '../../../hooks/useVendorStatus';
+import PagedList from '../../components/common/PagedList';
+import StatusBanner from '../../components/common/StatusBanner';
 
 const GREEN = '#007E3E';
 const INK = '#141414';
@@ -35,52 +45,12 @@ const BRICOLAGE_EXTRABOLD_WEIGHT = Platform.select<'700' | '800' | undefined>({
   default: undefined,
 });
 
-const BID_PROFILES = [
-  'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=100&auto=format&fit=crop&q=80',
-  'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=100&auto=format&fit=crop&q=80',
-];
-
 type TabKey = 'opportunity' | 'amc';
-
-type SavedBid = {
-  id: string;
-  title: string;
-  specs: string;
-  timeLabel: string;
-  bidders: number;
-};
-
-const OPPORTUNITY_BIDS: SavedBid[] = [
-  {
-    id: 'saved-1',
-    title: 'Solar Array - 10 kW',
-    specs: '5 kW • Residential • Chandigarh',
-    timeLabel: 'Today',
-    bidders: 8,
-  },
-  {
-    id: 'saved-2',
-    title: 'Solar Array - 10 kW',
-    specs: '5 kW • Residential • Chandigarh',
-    timeLabel: 'Today',
-    bidders: 8,
-  },
-];
-
-const AMC_BIDS: SavedBid[] = [
-  {
-    id: 'saved-amc-1',
-    title: 'Solar Array - 10 kW',
-    specs: '5 kW • Residential • Chandigarh • 2 Days Ago',
-    timeLabel: '12 Months',
-    bidders: 8,
-  },
-];
 
 export type VendorSavedBidsScreenProps = {
   onBack?: () => void;
-  onViewDetails?: (bid: { id: string; title: string }) => void;
-  onSubmitBid?: (bid: { id: string; title: string }) => void;
+  onViewDetails?: (bid: VendorOpportunity) => void;
+  onSubmitBid?: (bid: VendorOpportunity) => void;
 };
 
 export default function VendorSavedBidsScreen({
@@ -89,17 +59,51 @@ export default function VendorSavedBidsScreen({
   onSubmitBid,
 }: VendorSavedBidsScreenProps) {
   const insets = useSafeAreaInsets();
+  const vendorStatus = useVendorStatus();
   const [activeTab, setActiveTab] = useState<TabKey>('opportunity');
-  const [saved, setSaved] = useState<Record<string, boolean>>({
-    'saved-1': true,
-    'saved-2': true,
-    'saved-amc-1': true,
+  const [unsavedIds, setUnsavedIds] = useState<Record<string, boolean>>({});
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [savingId, setSavingId] = useState<string | null>(null);
+
+  const fetcher = useCallback(
+    (page: number, limit: number, signal: AbortSignal) =>
+      getSavedOpportunities(page, limit, signal),
+    [],
+  );
+
+  const paged = usePaged(fetcher, {
+    limit: 20,
+    enabled: vendorStatus.canAccessOpportunities,
   });
 
-  const bids = activeTab === 'opportunity' ? OPPORTUNITY_BIDS : AMC_BIDS;
+  const filteredBids = useMemo(() => {
+    const targetCategory = activeTab === 'opportunity' ? 'new_jobs' : 'amc';
+    return paged.items.filter(
+      item => item.category === targetCategory && !unsavedIds[item.requirementId],
+    );
+  }, [activeTab, paged.items, unsavedIds]);
 
-  const toggleSaved = (id: string) => {
-    setSaved((prev) => ({ ...prev, [id]: !prev[id] }));
+  const toggleSaved = async (item: VendorOpportunity) => {
+    const targetId = item.requirementId || item.id;
+    if (!targetId || savingId === targetId) return;
+
+    const currentlySaved = !unsavedIds[targetId];
+    setSavingId(targetId);
+    setActionError(null);
+    setUnsavedIds(prev => ({ ...prev, [targetId]: currentlySaved }));
+
+    try {
+      if (currentlySaved) {
+        await unsaveOpportunity(targetId);
+      } else {
+        await saveOpportunity(targetId);
+      }
+    } catch (err) {
+      setUnsavedIds(prev => ({ ...prev, [targetId]: !currentlySaved }));
+      setActionError(getBidErrorMessage(err));
+    } finally {
+      setSavingId(null);
+    }
   };
 
   return (
@@ -175,104 +179,130 @@ export default function VendorSavedBidsScreen({
       {/* ==================================================================
           3. SAVED BID CARDS — same card treatment as the rest of the app
          ================================================================== */}
-      <ScrollView
+      <PagedList
+        data={filteredBids}
+        keyExtractor={(item) => item.requirementId || item.id}
+        loading={paged.loading || vendorStatus.loading}
+        refreshing={paged.refreshing}
+        loadingMore={paged.loadingMore}
+        hasMore={paged.hasMore}
+        error={
+          !vendorStatus.loading && !vendorStatus.canAccessOpportunities
+            ? vendorStatus.bannerMessage || 'KYC approval required.'
+            : paged.error
+        }
+        onRefresh={paged.refresh}
+        onRetry={paged.refresh}
+        onLoadMore={paged.loadMore}
+        emptyText={
+          activeTab === 'opportunity'
+            ? 'No saved opportunities yet.'
+            : 'No saved AMC opportunities yet.'
+        }
         style={styles.scroll}
         contentContainerStyle={[
           styles.scrollContent,
           { paddingBottom: insets.bottom + 24 },
         ]}
         showsVerticalScrollIndicator={false}
-      >
-        {bids.map((bid) => (
-          <View key={bid.id} style={styles.bidCard}>
-            <View style={styles.cardTopRow}>
-              <View style={styles.newRequestBadge}>
-                <Text style={styles.newRequestBadgeText}>NEW REQUEST</Text>
+        ListHeaderComponent={
+          actionError ? (
+            <StatusBanner
+              message={actionError}
+              variant="error"
+              onDismiss={() => setActionError(null)}
+            />
+          ) : null
+        }
+        renderItem={({ item: bid }) => {
+          const deadline = getDeadlineInfo(bid.biddingDeadline);
+          const hasExistingBid = Boolean(bid.existingBidId || bid.myBid);
+          const isSaved = !unsavedIds[bid.requirementId];
+
+          return (
+            <View style={styles.bidCard}>
+              <View style={styles.cardTopRow}>
+                <View style={styles.newRequestBadge}>
+                  <Text style={styles.newRequestBadgeText}>NEW REQUEST</Text>
+                </View>
+
+                <View style={styles.timeBadge}>
+                  {activeTab === 'amc' ? (
+                    <CalendarClock size={12} color={GREEN} strokeWidth={2.2} />
+                  ) : (
+                    <Clock size={12} color={GREEN} strokeWidth={2.2} />
+                  )}
+                  <Text style={styles.timeBadgeText}>
+                    {deadline.label || bid.timeBadge}
+                  </Text>
+                </View>
               </View>
 
-              <View style={styles.timeBadge}>
-                {activeTab === 'amc' ? (
-                  <CalendarClock size={12} color={GREEN} strokeWidth={2.2} />
-                ) : (
-                  <Clock size={12} color={GREEN} strokeWidth={2.2} />
-                )}
-                <Text style={styles.timeBadgeText}>{bid.timeLabel}</Text>
+              <View style={styles.cardTitleCol}>
+                <Text style={styles.bidTitle}>{bid.title}</Text>
+                <Text style={styles.bidSpecs} numberOfLines={1}>
+                  {bid.subtitle}
+                </Text>
+              </View>
+
+              <View style={styles.avatarStack}>
+                <View style={[styles.bidsBadge, { marginLeft: 0 }]}>
+                  <Text style={styles.bidsBadgeText}>+{bid.bidsCount} bidders</Text>
+                </View>
+              </View>
+
+              <View style={styles.cardDivider} />
+
+              <View style={styles.bidActionsRow}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="View Details"
+                  onPress={() => onViewDetails?.(bid)}
+                  style={({ pressed }) => [
+                    styles.viewDetailsBtn,
+                    pressed && styles.pressed,
+                  ]}
+                >
+                  <Text style={styles.viewDetailsBtnText}>View Details</Text>
+                </Pressable>
+
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={hasExistingBid ? 'Edit Bid' : 'Submit Bid'}
+                  disabled={deadline.isExpired || !vendorStatus.canBid}
+                  onPress={() => onSubmitBid?.(bid)}
+                  style={({ pressed }) => [
+                    styles.submitBidBtn,
+                    (deadline.isExpired || !vendorStatus.canBid) && { opacity: 0.45 },
+                    pressed && !deadline.isExpired && styles.pressed,
+                  ]}
+                >
+                  <Text style={styles.submitBidBtnText}>
+                    {hasExistingBid ? 'Edit Bid' : 'Submit Bid'}
+                  </Text>
+                </Pressable>
+
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={isSaved ? 'Unsave bid' : 'Save bid'}
+                  onPress={() => toggleSaved(bid)}
+                  style={({ pressed }) => [
+                    styles.bookmarkBtn,
+                    pressed && styles.pressed,
+                  ]}
+                >
+                  <Bookmark
+                    size={14}
+                    color={GOLD}
+                    fill={isSaved ? GOLD : 'transparent'}
+                    strokeWidth={2}
+                  />
+                </Pressable>
               </View>
             </View>
-
-            <View style={styles.cardTitleCol}>
-              <Text style={styles.bidTitle}>{bid.title}</Text>
-              <Text style={styles.bidSpecs} numberOfLines={1}>
-                {bid.specs}
-              </Text>
-            </View>
-
-            <View style={styles.avatarStack}>
-              <Image
-                source={{ uri: BID_PROFILES[0] }}
-                style={[styles.bidProfileAvatar, { zIndex: 3 }]}
-              />
-              <Image
-                source={{ uri: BID_PROFILES[1] }}
-                style={[
-                  styles.bidProfileAvatar,
-                  { zIndex: 2, marginLeft: -8 },
-                ]}
-              />
-              <View style={styles.bidsBadge}>
-                <Text style={styles.bidsBadgeText}>+{bid.bidders} bidders</Text>
-              </View>
-            </View>
-
-            <View style={styles.cardDivider} />
-
-            <View style={styles.bidActionsRow}>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="View Details"
-                onPress={() =>
-                  onViewDetails?.({ id: bid.id, title: bid.title })
-                }
-                style={({ pressed }) => [
-                  styles.viewDetailsBtn,
-                  pressed && styles.pressed,
-                ]}
-              >
-                <Text style={styles.viewDetailsBtnText}>View Details</Text>
-              </Pressable>
-
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Submit Bid"
-                onPress={() => onSubmitBid?.({ id: bid.id, title: bid.title })}
-                style={({ pressed }) => [
-                  styles.submitBidBtn,
-                  pressed && styles.pressed,
-                ]}
-              >
-                <Text style={styles.submitBidBtnText}>Submit Bid</Text>
-              </Pressable>
-
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={saved[bid.id] ? 'Unsave bid' : 'Save bid'}
-                onPress={() => toggleSaved(bid.id)}
-                style={({ pressed }) => [
-                  styles.bookmarkBtn,
-                  pressed && styles.pressed,
-                ]}
-              >
-                <Bookmark
-                  size={14}
-                  color={GOLD}
-                  fill={saved[bid.id] ? GOLD : 'transparent'}
-                  strokeWidth={2}
-                />
-              </Pressable>
-            </View>
-          </View>
-        ))}
-      </ScrollView>
+          );
+        }}
+      />
     </View>
   );
 }

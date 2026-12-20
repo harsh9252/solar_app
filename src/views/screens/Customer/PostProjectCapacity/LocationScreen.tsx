@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Pressable,
   ScrollView,
@@ -22,6 +22,7 @@ import {
   Wind,
 } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import StatusBanner from '../../../components/common/StatusBanner';
 import {
   POST_REQUIREMENT_HEADER_BOTTOM,
   POST_REQUIREMENT_HEADER_TITLE,
@@ -83,6 +84,14 @@ export type RequirementSelection = {
 type LocationScreenProps = {
   headerTitle?: string;
   initialSelection?: RequirementSelection;
+  externalErrors?: {
+    title?: string;
+    propertyType?: string;
+    systemTypes?: string;
+  };
+  bannerMessage?: string | null;
+  onDismissBanner?: () => void;
+  onDraftChange?: (selection: RequirementSelection) => void;
   onBack?: () => void;
   onContinue?: (selection: RequirementSelection) => void;
 };
@@ -132,6 +141,10 @@ function Chip({
 export default function LocationScreen({
   headerTitle = 'Post Requirement',
   initialSelection,
+  externalErrors,
+  bannerMessage,
+  onDismissBanner,
+  onDraftChange,
   onBack,
   onContinue,
 }: LocationScreenProps) {
@@ -153,12 +166,35 @@ export default function LocationScreen({
     systemTypes?: string;
   }>({});
 
-  const toggleSystemType = (key: SystemType) => {
-    setSystemTypes(current =>
-      current.includes(key)
-        ? current.filter(item => item !== key)
-        : [...current, key],
+  useEffect(() => {
+    if (!initialSelection) return;
+    setTitle(initialSelection.title ?? '');
+    setPropertyType(
+      initialSelection.propertyType !== undefined
+        ? initialSelection.propertyType
+        : 'residential',
     );
+    setSystemTypes(
+      initialSelection.systemTypes?.length
+        ? initialSelection.systemTypes
+        : ['solarBattery'],
+    );
+  }, [initialSelection]);
+
+  useEffect(() => {
+    if (externalErrors) {
+      setErrors(externalErrors);
+    }
+  }, [externalErrors]);
+
+  const toggleSystemType = (key: SystemType) => {
+    setSystemTypes(current => {
+      const next = current.includes(key)
+        ? current.filter(item => item !== key)
+        : [...current, key];
+      onDraftChange?.({ title, propertyType, systemTypes: next });
+      return next;
+    });
     setErrors(current => ({ ...current, systemTypes: undefined }));
   };
 
@@ -198,6 +234,15 @@ export default function LocationScreen({
         keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
       >
+        {bannerMessage ? (
+          <StatusBanner
+            message={bannerMessage}
+            variant="error"
+            onDismiss={onDismissBanner}
+            style={{ marginBottom: 12 }}
+          />
+        ) : null}
+
         <Text style={styles.heading}>
           What solar solutions are you looking for?
         </Text>
@@ -221,6 +266,7 @@ export default function LocationScreen({
               onChangeText={(value) => {
                 setTitle(value);
                 setErrors(current => ({ ...current, title: undefined }));
+                onDraftChange?.({ title: value, propertyType, systemTypes });
               }}
               onFocus={() => setTitleFocused(true)}
               placeholder="e.g., Rooftop Solar for 3-Bedroom Home"
@@ -244,6 +290,7 @@ export default function LocationScreen({
                 onPress={() => {
                   setPropertyType(item.key);
                   setErrors(current => ({ ...current, propertyType: undefined }));
+                  onDraftChange?.({ title, propertyType: item.key, systemTypes });
                 }}
                 selected={propertyType === item.key}
               />

@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Platform,
   Pressable,
@@ -10,9 +10,9 @@ import {
   View,
 } from 'react-native';
 import {
+  AlertTriangle,
   Briefcase,
   Home,
-  MessageSquare,
   Plus,
   Search,
   X,
@@ -20,6 +20,10 @@ import {
   User,
 } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { getMyProjects, ProjectSummary } from '../../../../api/projects';
+import { usePaged } from '../../../../hooks/usePaged';
+import PagedList from '../../../components/common/PagedList';
+import ChatTabIcon from '../../../components/common/ChatTabIcon';
 import ProjectCompletedScreen from './ProjectCompletedScreen';
 import CompletedScreen from './completedScreen';
 import CancelledScreen from './CancelledScreen';
@@ -63,37 +67,25 @@ const MANROPE_BOLD_WEIGHT = Platform.select<'700' | undefined>({
 
 export interface OngoingProjectItem {
   id: string;
+  code: string;
   title: string;
   specs: string;
   progressPercent: number;
+  isDelayed?: boolean;
+  estimatedCompletion?: string | null;
 }
 
-const ONGOING_PROJECTS: OngoingProjectItem[] = [
-  {
-    id: 'ongoing-1',
-    title: 'Solar Array - 10 kW',
-    specs: '5 kW • Residential • Chandigarh',
-    progressPercent: 60,
-  },
-  {
-    id: 'ongoing-2',
-    title: 'Solar Panel Array - 50 kW',
-    specs: '20 kW • Residential • California',
-    progressPercent: 45,
-  },
-  {
-    id: 'ongoing-3',
-    title: 'Solar Farm - 100 kW',
-    specs: '35 kW • Commercial • Texas',
-    progressPercent: 50,
-  },
-  {
-    id: 'ongoing-4',
-    title: 'Rooftop Solar System - 5 kW',
-    specs: '2 kW • Residential • New York',
-    progressPercent: 65,
-  },
-];
+function toOngoingItem(p: ProjectSummary): OngoingProjectItem {
+  return {
+    id: p.id || p.code,
+    code: p.code,
+    title: p.title,
+    specs: p.subtitle,
+    progressPercent: p.progressPercent,
+    isDelayed: p.isDelayed,
+    estimatedCompletion: p.estimatedCompletion,
+  };
+}
 
 export type OngoingScreenProps = {
   onNavigateHome?: () => void;
@@ -125,17 +117,56 @@ export default function OngoingScreen({
   const insets = useSafeAreaInsets();
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState('');
+  const [debouncedQuery, setDebouncedQuery] = useState('');
 
-  const normalizedQuery = query.trim().toLowerCase();
-  const visibleProjects = normalizedQuery
-    ? ONGOING_PROJECTS.filter(item =>
-        JSON.stringify(item).toLowerCase().includes(normalizedQuery),
-      )
-    : ONGOING_PROJECTS;
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedQuery(query.trim()), 300);
+    return () => clearTimeout(timer);
+  }, [query]);
+
   const filterScrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
-  const [selectedProject, setSelectedProject] = useState<OngoingProjectItem | null>(null);
+  const [selectedProject, setSelectedProject] =
+    useState<OngoingProjectItem | null>(null);
   const [viewingCompleted, setViewingCompleted] = useState(false);
   const [viewingCancelled, setViewingCancelled] = useState(false);
+
+  const {
+    items,
+    meta,
+    loading,
+    refreshing,
+    loadingMore,
+    hasMore,
+    error,
+    refresh,
+    loadMore,
+  } = usePaged<ProjectSummary>(
+    (page, limit, signal) =>
+      getMyProjects(
+        {
+          status: 'ongoing',
+          page,
+          limit,
+          search: debouncedQuery || undefined,
+        },
+        signal,
+      ),
+    {
+      enabled: !viewingCompleted && !viewingCancelled && !selectedProject,
+      deps: [debouncedQuery],
+    },
+  );
+
+  const mappedItems = items.map(toOngoingItem);
+  const normalizedQuery = query.trim().toLowerCase();
+  const visibleProjects = normalizedQuery
+    ? mappedItems.filter(item =>
+        [item.code, item.title, item.specs]
+          .join(' ')
+          .toLowerCase()
+          .includes(normalizedQuery),
+      )
+    : mappedItems;
 
   if (viewingCancelled) {
     return (
@@ -174,10 +205,14 @@ export default function OngoingScreen({
       <ProjectCompletedScreen
         onBack={() => setSelectedProject(null)}
         projectTitle={selectedProject.title.replace(/\n/g, ' ')}
+        projectId={selectedProject.code}
         progressPercent={selectedProject.progressPercent}
       />
     );
   }
+
+  const ongoingLabel =
+    typeof meta.total === 'number' ? `Ongoing (${meta.total})` : 'Ongoing';
 
   return (
     <View style={styles.root}>
@@ -219,118 +254,135 @@ export default function OngoingScreen({
               accessibilityLabel="Search projects"
               accessibilityRole="button"
               onPress={() => setSearchOpen(true)}
-              style={({ pressed }) => [styles.searchButton, pressed && styles.pressed]}
+              style={({ pressed }) => [
+                styles.searchButton,
+                pressed && styles.pressed,
+              ]}
             >
               <Search size={16} color="#FFFFFF" strokeWidth={2} />
             </Pressable>
           )}
         </View>
-
-
       </View>
 
-      <ScrollView
+      <PagedList
+        data={visibleProjects}
+        keyExtractor={item => item.code || item.id}
+        loading={loading}
+        refreshing={refreshing}
+        loadingMore={loadingMore}
+        hasMore={hasMore}
+        error={error}
+        onRefresh={refresh}
+        onRetry={refresh}
+        onLoadMore={loadMore}
+        emptyText={
+          normalizedQuery
+            ? `No ongoing projects found for "${query.trim()}"`
+            : 'No ongoing projects yet.'
+        }
         style={styles.scroll}
         contentContainerStyle={[
           styles.scrollContent,
           { paddingBottom: insets.bottom + 90 },
         ]}
         showsVerticalScrollIndicator={false}
-      >
-        {/* Horizontal Filter Tabs */}
-        <ScrollView
-          ref={filterScrollRef}
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.filterScroll}
-          style={styles.filterWrap}
-        >
-          {/* Requests(5) */}
-          <Pressable
-            accessibilityRole="button"
-            onPress={onOpenRequests}
-            style={({ pressed }) => [styles.filterPill, pressed && styles.pressed]}
+        ListHeaderComponent={
+          <ScrollView
+            ref={filterScrollRef}
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.filterScroll}
+            style={styles.filterWrap}
           >
-            <Text style={styles.filterText}>Requests(5)</Text>
-          </Pressable>
-
-          {/* Pending (4) */}
-          <Pressable
-            accessibilityRole="button"
-            onPress={onOpenPending}
-            style={({ pressed }) => [styles.filterPill, pressed && styles.pressed]}
-          >
-            <Text style={styles.filterText}>Pending (4)</Text>
-          </Pressable>
-
-          {/* Awaiting Bids (4) */}
-          <Pressable
-            accessibilityRole="button"
-            onPress={onOpenAwaitingBids}
-            style={({ pressed }) => [styles.filterPill, pressed && styles.pressed]}
-          >
-            <Text style={styles.filterText}>Awaiting Bids (4)</Text>
-          </Pressable>
-
-          {/* Ongoing(5) - Active */}
-          <Pressable
-            accessibilityRole="button"
-            accessibilityState={{ selected: true }}
-            onLayout={(e) => {
-              const x = e.nativeEvent.layout.x;
-              filterScrollRef.current?.scrollTo({
-                x: Math.max(0, x - 16),
-                animated: false,
-              });
-            }}
-            style={[styles.filterPill, styles.filterPillSelected]}
-          >
-            <Text style={[styles.filterText, styles.filterTextSelected]}>
-              Ongoing(5)
-            </Text>
-          </Pressable>
-
-          {/* Completed(5) */}
-          <Pressable
-            accessibilityRole="button"
-            onPress={() => {
-              if (onOpenCompleted) {
-                onOpenCompleted();
-              } else {
-                setViewingCompleted(true);
-              }
-            }}
-            style={({ pressed }) => [styles.filterPill, pressed && styles.pressed]}
-          >
-            <Text style={styles.filterText}>Completed(5)</Text>
-          </Pressable>
-
-          {/* Cancelled(5) */}
-          <Pressable
-            accessibilityRole="button"
-            onPress={() => {
-              if (onOpenCancelled) {
-                onOpenCancelled();
-              } else {
-                setViewingCancelled(true);
-              }
-            }}
-            style={({ pressed }) => [styles.filterPill, pressed && styles.pressed]}
-          >
-            <Text style={styles.filterText}>Cancelled(5)</Text>
-          </Pressable>
-        </ScrollView>
-
-        {/* Ongoing Project Cards List */}
-        <View style={styles.cardsList}>
-          {visibleProjects.length === 0 ? (
-            <Text style={styles.emptyText}>
-              No projects found for “{query.trim()}”
-            </Text>
-          ) : null}
-          {visibleProjects.map((item) => (
             <Pressable
-              key={item.id}
+              accessibilityRole="button"
+              onPress={onOpenRequests}
+              style={({ pressed }) => [
+                styles.filterPill,
+                pressed && styles.pressed,
+              ]}
+            >
+              <Text style={styles.filterText}>Requests</Text>
+            </Pressable>
+
+            <Pressable
+              accessibilityRole="button"
+              onPress={onOpenPending}
+              style={({ pressed }) => [
+                styles.filterPill,
+                pressed && styles.pressed,
+              ]}
+            >
+              <Text style={styles.filterText}>Pending</Text>
+            </Pressable>
+
+            <Pressable
+              accessibilityRole="button"
+              onPress={onOpenAwaitingBids}
+              style={({ pressed }) => [
+                styles.filterPill,
+                pressed && styles.pressed,
+              ]}
+            >
+              <Text style={styles.filterText}>Awaiting Bids</Text>
+            </Pressable>
+
+            <Pressable
+              accessibilityRole="button"
+              accessibilityState={{ selected: true }}
+              onLayout={e => {
+                const x = e.nativeEvent.layout.x;
+                filterScrollRef.current?.scrollTo({
+                  x: Math.max(0, x - 16),
+                  animated: false,
+                });
+              }}
+              style={[styles.filterPill, styles.filterPillSelected]}
+            >
+              <Text style={[styles.filterText, styles.filterTextSelected]}>
+                {ongoingLabel}
+              </Text>
+            </Pressable>
+
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => {
+                if (onOpenCompleted) {
+                  onOpenCompleted();
+                } else {
+                  setViewingCompleted(true);
+                }
+              }}
+              style={({ pressed }) => [
+                styles.filterPill,
+                pressed && styles.pressed,
+              ]}
+            >
+              <Text style={styles.filterText}>Completed</Text>
+            </Pressable>
+
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => {
+                if (onOpenCancelled) {
+                  onOpenCancelled();
+                } else {
+                  setViewingCancelled(true);
+                }
+              }}
+              style={({ pressed }) => [
+                styles.filterPill,
+                pressed && styles.pressed,
+              ]}
+            >
+              <Text style={styles.filterText}>Cancelled</Text>
+            </Pressable>
+          </ScrollView>
+        }
+        renderItem={({ item }) => (
+          <View style={styles.cardWrap}>
+            <Pressable
               accessibilityRole="button"
               onPress={() => {
                 if (onCardPress) {
@@ -354,9 +406,28 @@ export default function OngoingScreen({
                 </View>
 
                 <View style={styles.ongoingDetails}>
-                  <Text style={styles.ongoingTitle} numberOfLines={1}>
-                    {item.title}
-                  </Text>
+                  <View style={styles.titleRow}>
+                    <Text style={styles.ongoingTitle} numberOfLines={1}>
+                      {item.title}
+                    </Text>
+                    {item.isDelayed ? (
+                      <View style={styles.delayedBadge}>
+                        <AlertTriangle
+                          size={11}
+                          color="#B45309"
+                          strokeWidth={2.4}
+                        />
+                        <Text style={styles.delayedBadgeText}>Delayed</Text>
+                      </View>
+                    ) : null}
+                  </View>
+
+                  {item.code ? (
+                    <Text style={styles.projectCodeText} numberOfLines={1}>
+                      {item.code}
+                    </Text>
+                  ) : null}
+
                   <View style={styles.subtitleRow}>
                     {item.specs.split(' • ').map((part, idx) => (
                       <React.Fragment key={`${item.id}-spec-${idx}`}>
@@ -390,13 +461,12 @@ export default function OngoingScreen({
                 </View>
               </View>
             </Pressable>
-          ))}
-        </View>
-      </ScrollView>
+          </View>
+        )}
+      />
 
       {/* Floating Bottom Navigation Bar */}
       <View style={[styles.tabBar, { bottom: 12 + insets.bottom }]}>
-        {/* Home */}
         <Pressable
           accessibilityLabel="Home"
           accessibilityRole="button"
@@ -406,7 +476,6 @@ export default function OngoingScreen({
           <Home size={20} color="#8F9188" strokeWidth={1.9} />
         </Pressable>
 
-        {/* My Projects (Active) */}
         <Pressable
           accessibilityLabel="My Projects"
           accessibilityRole="button"
@@ -416,7 +485,6 @@ export default function OngoingScreen({
           <Briefcase size={22} color={GREEN} strokeWidth={2.2} />
         </Pressable>
 
-        {/* Center Plus FAB */}
         <Pressable
           accessibilityLabel="Post a requirement"
           accessibilityRole="button"
@@ -426,17 +494,15 @@ export default function OngoingScreen({
           <Plus size={22} color="#FFFFFF" strokeWidth={2.8} />
         </Pressable>
 
-        {/* Chats */}
         <Pressable
           accessibilityLabel="Chats"
           accessibilityRole="button"
           onPress={onOpenChats}
           style={({ pressed }) => [styles.tabItem, pressed && styles.pressed]}
         >
-          <MessageSquare size={20} color="#8F9188" strokeWidth={1.9} />
+          <ChatTabIcon color="#8F9188" size={20} strokeWidth={1.9} />
         </Pressable>
 
-        {/* Profile */}
         <Pressable
           accessibilityLabel="Profile"
           accessibilityRole="button"
@@ -519,14 +585,6 @@ const styles = StyleSheet.create({
     fontWeight: '500',
     includeFontPadding: false,
   },
-  emptyText: {
-    marginTop: 24,
-    textAlign: 'center',
-    color: '#787A76',
-    fontFamily: 'Manrope',
-    fontSize: 14,
-    fontWeight: '500',
-  },
   searchButton: {
     width: 36,
     height: 36,
@@ -588,9 +646,9 @@ const styles = StyleSheet.create({
   },
 
   /* Cards List */
-  cardsList: {
+  cardWrap: {
     paddingHorizontal: PAGE,
-    gap: 14,
+    marginBottom: 14,
   },
 
   /* Ongoing Cards */
@@ -643,19 +701,49 @@ const styles = StyleSheet.create({
     flex: 1,
     gap: 4,
   },
+  titleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
   ongoingTitle: {
+    flex: 1,
     color: '#3E3E3E',
     fontFamily: BRICOLAGE_BOLD_FONT,
     fontWeight: BRICOLAGE_BOLD_WEIGHT,
     fontSize: 16,
-    lineHeight: 16,
+    lineHeight: 18,
     letterSpacing: 0,
     includeFontPadding: false,
+  },
+  projectCodeText: {
+    fontFamily: MANROPE_BOLD_FONT,
+    fontWeight: MANROPE_BOLD_WEIGHT,
+    fontSize: 11.5,
+    color: GREEN,
+    letterSpacing: 0.3,
+  },
+  delayedBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#FEF3C7',
+    borderRadius: 6,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+  },
+  delayedBadgeText: {
+    fontFamily: 'Manrope',
+    fontSize: 10,
+    fontWeight: '700',
+    color: '#B45309',
   },
   subtitleRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
+    flexWrap: 'wrap',
   },
   ellipseDot: {
     width: 4,
@@ -669,7 +757,7 @@ const styles = StyleSheet.create({
     fontFamily: MANROPE_MEDIUM_FONT,
     fontWeight: MANROPE_MEDIUM_WEIGHT,
     fontSize: 12,
-    lineHeight: 12,
+    lineHeight: 14,
     letterSpacing: 0,
     includeFontPadding: false,
   },

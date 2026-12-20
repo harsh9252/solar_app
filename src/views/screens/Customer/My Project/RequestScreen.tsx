@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Platform,
   Pressable,
@@ -13,13 +13,21 @@ import {
   BatteryCharging,
   Briefcase,
   Home,
-  MessageSquare,
   Plus,
   Search,
   User,
   X,
 } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import {
+  getMyRequirements,
+  REQUIREMENT_STATUS_CHIPS,
+  RequirementSummary,
+} from '../../../../api/requirements';
+import { usePaged } from '../../../../hooks/usePaged';
+import { getStatusStyle } from '../../../../utils/statusMap';
+import PagedList from '../../../components/common/PagedList';
+import ChatTabIcon from '../../../components/common/ChatTabIcon';
 import CompletedScreen from './completedScreen';
 import PendingScreen from './PendingScreen';
 import AwaitingBidsScreen from './AwaitingBidsScreen';
@@ -77,34 +85,7 @@ export type TabFilter =
   | 'completed'
   | 'cancelled';
 
-interface ProjectItem {
-  id: string;
-  title: string;
-  type: string;
-  city: string;
-  projectId: string;
-  statusBadge?: string;
-  suggestedCapacity?: string;
-}
-
-const PROJECTS_DATA: ProjectItem[] = [
-  {
-    id: '1',
-    title: 'Solar Roof',
-    type: 'Residential',
-    city: 'Chandigarh',
-    projectId: 'ZBE-98201',
-    statusBadge: 'Under Review',
-  },
-  {
-    id: '2',
-    title: 'Solar Wind\nTurbine',
-    type: 'Commercial',
-    city: 'Pune',
-    projectId: 'ZBE-98201',
-    suggestedCapacity: '10 kW',
-  },
-];
+export type ProjectItem = RequirementSummary;
 
 export type RequestScreenProps = {
   initialTab?: TabFilter;
@@ -118,9 +99,10 @@ export type RequestScreenProps = {
   onOpenCancelled?: () => void;
   onOpenChats?: () => void;
   onOpenProfile?: () => void;
-  onCardPress?: (project: ProjectItem) => void;
-  onOpenReview?: (project: ProjectItem) => void;
-  onOpenUnderReview?: (project: ProjectItem) => void;
+  onCardPress?: (project: RequirementSummary) => void;
+  onOpenReview?: (project: RequirementSummary) => void;
+  onOpenUnderReview?: (project: RequirementSummary) => void;
+  onRepostRequirement?: (req: any) => void;
 };
 
 export default function RequestScreen({
@@ -138,21 +120,58 @@ export default function RequestScreen({
   onCardPress,
   onOpenReview,
   onOpenUnderReview,
+  onRepostRequirement,
 }: RequestScreenProps) {
   const insets = useSafeAreaInsets();
   const [activeFilter, setActiveFilter] = useState<TabFilter>(initialTab);
+  const [statusFilter, setStatusFilter] = useState<string>('all');
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState('');
+  const [debouncedQuery, setDebouncedQuery] = useState('');
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedQuery(query.trim());
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [query]);
+
+  const {
+    items: requirements,
+    meta,
+    loading,
+    refreshing,
+    loadingMore,
+    hasMore,
+    error,
+    refresh,
+    loadMore,
+  } = usePaged<RequirementSummary>(
+    (page, limit, signal) =>
+      getMyRequirements(
+        {
+          status: statusFilter,
+          page,
+          limit,
+          search: debouncedQuery || undefined,
+        },
+        signal,
+      ),
+    {
+      enabled: activeFilter === 'requests',
+      deps: [statusFilter, debouncedQuery],
+    },
+  );
 
   const normalizedQuery = query.trim().toLowerCase();
   const visibleProjects = normalizedQuery
-    ? PROJECTS_DATA.filter(item =>
-        [item.title, item.type, item.city, item.projectId]
+    ? requirements.filter(item =>
+        [item.title, item.propertyType, item.city, item.state, item.code, item.status]
           .join(' ')
           .toLowerCase()
           .includes(normalizedQuery),
       )
-    : PROJECTS_DATA;
+    : requirements;
 
   if (activeFilter === 'pending') {
     return (
@@ -238,17 +257,21 @@ export default function RequestScreen({
         onOpenChats={onOpenChats}
         onOpenProfile={onOpenProfile}
         onCardPress={onCardPress as any}
+        onRepostRequirement={onRepostRequirement}
       />
     );
   }
 
+  const totalLabel =
+    typeof meta.total === 'number' ? ` (${meta.total})` : '';
+
   const filterTabs: { key: TabFilter; label: string }[] = [
-    { key: 'requests', label: 'Requests(5)' },
-    { key: 'pending', label: 'Pending (4)' },
-    { key: 'awaitingBids', label: 'Awaiting Bids (4)' },
-    { key: 'ongoing', label: 'Ongoing(5)' },
-    { key: 'completed', label: 'Completed(5)' },
-    { key: 'cancelled', label: 'Cancelled(5)' },
+    { key: 'requests', label: `Requests${totalLabel}` },
+    { key: 'pending', label: 'Pending' },
+    { key: 'awaitingBids', label: 'Awaiting Bids' },
+    { key: 'ongoing', label: 'Ongoing' },
+    { key: 'completed', label: 'Completed' },
+    { key: 'cancelled', label: 'Cancelled' },
   ];
 
   return (
@@ -301,151 +324,191 @@ export default function RequestScreen({
 
       </View>
 
-      <ScrollView
+      <PagedList
+        data={visibleProjects}
+        keyExtractor={item => item.id}
+        loading={loading}
+        refreshing={refreshing}
+        loadingMore={loadingMore}
+        hasMore={hasMore}
+        error={error}
+        onRefresh={refresh}
+        onRetry={refresh}
+        onLoadMore={loadMore}
+        emptyText={
+          normalizedQuery
+            ? `No requirements found for "${query.trim()}"`
+            : 'No requirements posted yet. Tap + to post your first requirement.'
+        }
         style={styles.scroll}
         contentContainerStyle={[
           styles.scrollContent,
           { paddingBottom: insets.bottom + 90 },
         ]}
         showsVerticalScrollIndicator={false}
-      >
-        {/* Horizontal Filter Tabs */}
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.filterScroll}
-          style={styles.filterWrap}
-        >
-          {filterTabs.map((tab) => {
-            const isSelected = activeFilter === tab.key;
-            return (
-              <Pressable
-                key={tab.key}
-                accessibilityRole="button"
-                accessibilityState={{ selected: isSelected }}
-                onPress={() => {
-                  if (tab.key === 'pending' && onOpenPending) {
-                    onOpenPending();
-                    return;
-                  }
-                  if (tab.key === 'awaitingBids' && onOpenAwaitingBids) {
-                    onOpenAwaitingBids();
-                    return;
-                  }
-                  if (tab.key === 'ongoing' && onOpenOngoing) {
-                    onOpenOngoing();
-                    return;
-                  }
-                  if (tab.key === 'completed' && onOpenCompleted) {
-                    onOpenCompleted();
-                    return;
-                  }
-                  if (tab.key === 'cancelled' && onOpenCancelled) {
-                    onOpenCancelled();
-                    return;
-                  }
-                  setActiveFilter(tab.key);
-                }}
-                style={({ pressed }) => [
-                  styles.filterPill,
-                  isSelected && styles.filterPillSelected,
-                  pressed && styles.pressed,
-                ]}
-              >
-                <Text
-                  style={[
-                    styles.filterText,
-                    isSelected && styles.filterTextSelected,
-                  ]}
-                >
-                  {tab.label}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </ScrollView>
-
-        {/* Project Cards List */}
-        <View style={styles.cardsList}>
-          {visibleProjects.map((item) => (
-            <Pressable
-              key={item.id}
-              accessibilityRole="button"
-              onPress={() => {
-                if (item.suggestedCapacity) {
-                  onOpenReview?.(item);
-                } else if (item.statusBadge) {
-                  onOpenUnderReview?.(item);
-                } else {
-                  onCardPress?.(item);
-                }
-              }}
-              style={({ pressed }) => [styles.card, pressed && styles.pressed]}
+        ListHeaderComponent={
+          <View>
+            {/* Horizontal Filter Tabs */}
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.filterScroll}
+              style={styles.filterWrap}
             >
-              {/* Left Orange Accent Strip */}
-              <View style={styles.cardAccent} />
-
-              <View style={styles.cardContent}>
-                {/* Battery/Zap Icon */}
-                <View style={styles.iconBox}>
-                  <BatteryCharging size={24} color="#F7BA47" strokeWidth={2} />
-                </View>
-
-                {/* Project Details */}
-                <View style={styles.projectInfo}>
-                  <Text style={styles.projectTitle}>{item.title}</Text>
-                  <View style={styles.subtitleRow}>
-                    <Text style={styles.projectSubtitle}>{item.type}</Text>
-                    <View style={styles.ellipseDot} />
-                    <Text style={styles.projectSubtitle}>{item.city}</Text>
-                  </View>
-                  <View style={styles.subtitleRow}>
-                    <View style={styles.ellipseDot} />
-                    <Text style={styles.projectSubtitle}>
-                      ID: {item.projectId}
-                    </Text>
-                  </View>
-                </View>
-
-                {/* Right Status Badge or Suggested Capacity */}
-                {item.statusBadge ? (
+              {filterTabs.map((tab) => {
+                const isSelected = activeFilter === tab.key;
+                return (
                   <Pressable
-                    hitSlop={8}
-                    onPress={() => onOpenUnderReview?.(item)}
+                    key={tab.key}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: isSelected }}
+                    onPress={() => {
+                      if (tab.key === 'pending' && onOpenPending) {
+                        onOpenPending();
+                        return;
+                      }
+                      if (tab.key === 'awaitingBids' && onOpenAwaitingBids) {
+                        onOpenAwaitingBids();
+                        return;
+                      }
+                      if (tab.key === 'ongoing' && onOpenOngoing) {
+                        onOpenOngoing();
+                        return;
+                      }
+                      if (tab.key === 'completed' && onOpenCompleted) {
+                        onOpenCompleted();
+                        return;
+                      }
+                      if (tab.key === 'cancelled' && onOpenCancelled) {
+                        onOpenCancelled();
+                        return;
+                      }
+                      setActiveFilter(tab.key);
+                    }}
                     style={({ pressed }) => [
+                      styles.filterPill,
+                      isSelected && styles.filterPillSelected,
+                      pressed && styles.pressed,
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.filterText,
+                        isSelected && styles.filterTextSelected,
+                      ]}
+                    >
+                      {tab.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+
+            {/* Requirement Status Chips */}
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.statusChipsScroll}
+              style={styles.statusChipsWrap}
+            >
+              {REQUIREMENT_STATUS_CHIPS.map(chip => {
+                const selected = statusFilter === chip.key;
+                return (
+                  <Pressable
+                    key={chip.key}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Filter by ${chip.label}`}
+                    accessibilityState={{ selected }}
+                    onPress={() => setStatusFilter(chip.key)}
+                    style={({ pressed }) => [
+                      styles.statusChip,
+                      selected && styles.statusChipSelected,
+                      pressed && styles.pressed,
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.statusChipText,
+                        selected && styles.statusChipTextSelected,
+                      ]}
+                    >
+                      {chip.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+          </View>
+        }
+        renderItem={({ item }) => {
+          const badge = getStatusStyle(item.status);
+          const propertyLabel =
+            item.propertyType.charAt(0).toUpperCase() + item.propertyType.slice(1);
+          return (
+            <View style={styles.cardWrap}>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => {
+                  if (onCardPress) {
+                    onCardPress(item);
+                  } else if (item.suggestedCapacityKw) {
+                    onOpenReview?.(item);
+                  } else {
+                    onOpenUnderReview?.(item);
+                  }
+                }}
+                style={({ pressed }) => [styles.card, pressed && styles.pressed]}
+              >
+                <View style={styles.cardAccent} />
+
+                <View style={styles.cardContent}>
+                  <View style={styles.iconBox}>
+                    <BatteryCharging size={24} color="#F7BA47" strokeWidth={2} />
+                  </View>
+
+                  <View style={styles.projectInfo}>
+                    <Text style={styles.projectTitle}>{item.title}</Text>
+                    <View style={styles.subtitleRow}>
+                      <Text style={styles.projectSubtitle}>{propertyLabel}</Text>
+                      {item.city ? (
+                        <>
+                          <View style={styles.ellipseDot} />
+                          <Text style={styles.projectSubtitle}>{item.city}</Text>
+                        </>
+                      ) : null}
+                    </View>
+                    <View style={styles.subtitleRow}>
+                      <View style={styles.ellipseDot} />
+                      <Text style={styles.projectSubtitle}>
+                        ID: {item.code}
+                      </Text>
+                      {item.bidsCount > 0 ? (
+                        <>
+                          <View style={styles.ellipseDot} />
+                          <Text style={styles.projectSubtitle}>
+                            {item.bidsCount} bid{item.bidsCount > 1 ? 's' : ''}
+                          </Text>
+                        </>
+                      ) : null}
+                    </View>
+                  </View>
+
+                  <View
+                    style={[
                       styles.statusBadge,
-                      pressed && styles.pressed,
+                      { backgroundColor: badge.backgroundColor },
                     ]}
                   >
-                    <Text style={styles.statusBadgeText}>{item.statusBadge}</Text>
-                  </Pressable>
-                ) : item.suggestedCapacity ? (
-                  <Pressable
-                    hitSlop={8}
-                    onPress={() => onOpenReview?.(item)}
-                    style={({ pressed }) => [
-                      styles.capacityWrap,
-                      pressed && styles.pressed,
-                    ]}
-                  >
-                    <Text style={styles.capacityLabel}>
-                      Suggested{'\n'}Capacity
+                    <Text style={[styles.statusBadgeText, { color: badge.color }]}>
+                      {badge.label}
                     </Text>
-                    <Text style={styles.capacityValue}>
-                      {item.suggestedCapacity}
-                    </Text>
-                  </Pressable>
-                ) : null}
-              </View>
-            </Pressable>
-          ))}
-          {visibleProjects.length === 0 ? (
-            <Text style={styles.emptyText}>
-              No projects found for “{query.trim()}”
-            </Text>
-          ) : null}
-        </View>
-      </ScrollView>
+                  </View>
+                </View>
+              </Pressable>
+            </View>
+          );
+        }}
+      />
 
       {/* Floating Bottom Navigation Bar */}
       <View style={[styles.tabBar, { bottom: 12 + insets.bottom }]}>
@@ -486,7 +549,7 @@ export default function RequestScreen({
           onPress={onOpenChats}
           style={({ pressed }) => [styles.tabItem, pressed && styles.pressed]}
         >
-          <MessageSquare size={20} color="#8F9188" strokeWidth={1.9} />
+          <ChatTabIcon color="#8F9188" size={20} strokeWidth={1.9} />
         </Pressable>
 
         {/* Profile */}
@@ -600,7 +663,42 @@ const styles = StyleSheet.create({
 
   /* Filter Tabs */
   filterWrap: {
-    marginBottom: 16,
+    marginBottom: 10,
+  },
+  statusChipsWrap: {
+    marginBottom: 14,
+  },
+  statusChipsScroll: {
+    paddingHorizontal: PAGE,
+    gap: 8,
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  statusChip: {
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#E5E5E5',
+    borderRadius: 16,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+  },
+  statusChipSelected: {
+    backgroundColor: '#E8F5E9',
+    borderColor: GREEN,
+  },
+  statusChipText: {
+    fontFamily: 'Manrope',
+    fontWeight: '500',
+    fontSize: 12,
+    color: MUTED,
+  },
+  statusChipTextSelected: {
+    color: GREEN,
+    fontWeight: '700',
+  },
+  cardWrap: {
+    paddingHorizontal: PAGE,
+    marginBottom: 12,
   },
   filterScroll: {
     paddingHorizontal: PAGE,

@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
+  ActivityIndicator,
   Platform,
   Pressable,
   ScrollView,
@@ -19,6 +20,15 @@ import {
 } from 'lucide-react-native';
 import Svg, { Line, Path } from 'react-native-svg';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { finalizeBid, getCustomerBidErrorMessage } from '../../../../api/bids';
+import { isApiError } from '../../../../api/errors';
+import { getMyProjects } from '../../../../api/projects';
+import { useSettings } from '../../../../controllers/SettingsContext';
+import { useMutation } from '../../../../hooks/useMutation';
+import { formatINR } from '../../../../utils/format';
+import { newKey } from '../../../../utils/idempotency';
+import ConfirmModal from '../../../components/common/ConfirmModal';
+import StatusBanner from '../../../components/common/StatusBanner';
 import type { BidItem } from './UnlockBidsScreen';
 
 const GREEN = '#007E3E';
@@ -98,28 +108,12 @@ function ProposalDocumentIcon() {
   );
 }
 
-const DEFAULT_BID: BidItem = {
-  id: '1',
-  monogram: 'SG',
-  vendorName: 'SunGrid Power',
-  rating: 4.8,
-  reviewsCount: 126,
-  experienceYears: 8,
-  price: '₹2.72 L',
-  subsidyEstimate: '~₹78k subsidy est.',
-  panel: 'Adani 545W',
-  inverter: 'Growatt',
-  cable: 'Polycab',
-  warranty: '25yr warranty',
-  installTime: '3 week install',
-  emiAvailable: true,
-};
-
 export type ConfirmProceedScreenProps = {
   bid?: BidItem | null;
   tokenAmount?: number;
   onBack?: () => void;
-  onPayNow?: () => void;
+  onPayNow?: (projectCode?: string) => void;
+  onConflictRefreshProjects?: () => void;
   onViewDoc?: (bid: BidItem) => void;
 };
 
@@ -168,26 +162,118 @@ function PaymentSuccessBadge() {
 }
 
 export default function ConfirmProceedScreen({
-  bid = DEFAULT_BID,
-  tokenAmount = 2000,
+  bid,
+  tokenAmount,
   onBack,
   onPayNow,
+  onConflictRefreshProjects,
   onViewDoc,
 }: ConfirmProceedScreenProps) {
   const insets = useSafeAreaInsets();
-  const currentBid = bid || DEFAULT_BID;
+  const { settings } = useSettings();
   const [agreed, setAgreed] = useState(false);
-  const [isPaid, setIsPaid] = useState(false);
+  const [confirmVisible, setConfirmVisible] = useState(false);
+  const [finalizedProjectCode, setFinalizedProjectCode] = useState<string | null>(
+    null,
+  );
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const idempotencyKeyRef = useRef<string | null>(null);
 
-  const handlePayNow = () => {
-    if (!agreed) {
+  const rawSettingsToken =
+    settings.booking_token_amount ??
+    settings.token_amount ??
+    settings.tokenAmount;
+  const resolvedTokenAmount =
+    typeof tokenAmount === 'number'
+      ? tokenAmount
+      : typeof rawSettingsToken === 'number' && Number.isFinite(rawSettingsToken)
+        ? rawSettingsToken
+        : typeof rawSettingsToken === 'string' && rawSettingsToken.trim() !== '' && Number.isFinite(Number(rawSettingsToken))
+          ? Number(rawSettingsToken)
+          : null;
+
+  const finalizeMutation = useMutation(
+    async ({ bidId, key }: { bidId: string; key: string }) => {
+      return finalizeBid(bidId, key);
+    },
+    {
+      onSuccess: res => {
+        idempotencyKeyRef.current = null;
+        setConfirmVisible(false);
+        setErrorMessage(null);
+        setFinalizedProjectCode(res.projectCode || '');
+      },
+      onError: err => {
+        setConfirmVisible(false);
+        setErrorMessage(getCustomerBidErrorMessage(err));
+        if (isApiError(err) && err.status === 409) {
+          getMyProjects().catch(() => {});
+          onConflictRefreshProjects?.();
+        }
+      },
+    },
+  );
+
+  if (!bid) {
+    return (
+      <View style={styles.root}>
+        <StatusBar barStyle="dark-content" />
+        <View style={[styles.header, { paddingTop: insets.top + 12 }]}>
+          <Pressable
+            accessibilityLabel="Go back"
+            accessibilityRole="button"
+            hitSlop={10}
+            onPress={onBack}
+            style={({ pressed }) => [styles.backButton, pressed && styles.pressed]}
+          >
+            <ArrowLeft size={18} color="#2B2B2B" strokeWidth={2.2} />
+          </Pressable>
+          <View style={styles.headerText}>
+            <Text style={styles.headerTitle}>Confirm &amp; Proceed</Text>
+          </View>
+        </View>
+        <View style={styles.emptyWrap}>
+          <StatusBanner
+            message="No bid selected. Please go back and select a bid to finalize."
+            variant="info"
+          />
+        </View>
+      </View>
+    );
+  }
+
+  const currentBid = bid;
+
+  const handleOpenConfirm = () => {
+    if (!agreed || finalizeMutation.loading) {
       return;
     }
-    setIsPaid(true);
+    setErrorMessage(null);
+    if (!idempotencyKeyRef.current) {
+      idempotencyKeyRef.current = newKey();
+    }
+    setConfirmVisible(true);
+  };
+
+  const handleConfirmFinalize = async () => {
+    if (finalizeMutation.loading) return;
+    if (!idempotencyKeyRef.current) {
+      idempotencyKeyRef.current = newKey();
+    }
+    await finalizeMutation.mutate({
+      bidId: currentBid.id,
+      key: idempotencyKeyRef.current,
+    });
+  };
+
+  const handleCancelConfirm = () => {
+    if (finalizeMutation.loading) return;
+    idempotencyKeyRef.current = null;
+    setConfirmVisible(false);
   };
 
   const handleExplore = () => {
-    onPayNow?.();
+    onPayNow?.(finalizedProjectCode || undefined);
   };
 
   const vendorInitials =
@@ -198,9 +284,9 @@ export default function ConfirmProceedScreen({
       .slice(0, 2)
       .map((word: string) => word[0].toUpperCase())
       .join('') ||
-    'SG';
+    'V';
 
-  if (isPaid) {
+  if (finalizedProjectCode !== null) {
     return (
       <View style={styles.successRoot}>
         <StatusBar barStyle="dark-content" />
@@ -209,10 +295,18 @@ export default function ConfirmProceedScreen({
           <PaymentSuccessBadge />
 
           <View style={styles.successTextWrap}>
-            <Text style={styles.successTitle}>Payment Success</Text>
+            <Text style={styles.successTitle}>Vendor Finalized</Text>
+            {finalizedProjectCode ? (
+              <View style={styles.projectCodePill}>
+                <Text style={styles.projectCodeLabel}>PROJECT CODE</Text>
+                <Text style={styles.projectCodeValue}>
+                  {finalizedProjectCode}
+                </Text>
+              </View>
+            ) : null}
             <Text style={styles.successSubtitle}>
-              Your vendor has been successfully finalized. Your project is now
-              ready to move to the next stage.
+              Your vendor has been successfully finalized. Other bids have been
+              closed and your project is ready to move to the next stage.
             </Text>
           </View>
         </View>
@@ -229,7 +323,7 @@ export default function ConfirmProceedScreen({
             onPress={handleExplore}
             style={({ pressed }) => [styles.exploreButton, pressed && styles.pressed]}
           >
-            <Text style={styles.exploreButtonText}>Explore Zero Bill Energy</Text>
+            <Text style={styles.exploreButtonText}>View My Projects</Text>
           </Pressable>
         </View>
       </View>
@@ -255,7 +349,7 @@ export default function ConfirmProceedScreen({
         <View style={styles.headerText}>
           <Text style={styles.headerTitle}>Confirm &amp; Proceed</Text>
           <Text style={styles.headerSubtitle}>
-            Review your bid details before paying the token amount.
+            Review your bid details before finalizing your vendor.
           </Text>
         </View>
       </View>
@@ -268,6 +362,14 @@ export default function ConfirmProceedScreen({
         ]}
         showsVerticalScrollIndicator={false}
       >
+        {errorMessage ? (
+          <StatusBanner
+            message={errorMessage}
+            variant="error"
+            onDismiss={() => setErrorMessage(null)}
+          />
+        ) : null}
+
         {/* Main Bid Card */}
         <View style={styles.mainBidCard}>
           {/* Vendor Row */}
@@ -298,54 +400,72 @@ export default function ConfirmProceedScreen({
 
           {/* Price & Subsidy */}
           <View style={styles.priceRow}>
-            <Text style={styles.priceText}>{currentBid.price}</Text>
-            <Text style={styles.subsidyText}>{currentBid.subsidyEstimate}</Text>
+            <Text style={styles.priceText}>{currentBid.price || '—'}</Text>
+            {currentBid.subsidyEstimate ? (
+              <Text style={styles.subsidyText}>{currentBid.subsidyEstimate}</Text>
+            ) : null}
           </View>
 
           {/* Spec panel layout (Chips) */}
           <View style={styles.chipsRow}>
-            <View style={styles.chip}>
-              <Text style={styles.chipLabel}>Panel:</Text>
-              <Text style={styles.chipValue}>{currentBid.panel}</Text>
-            </View>
-            <View style={styles.chip}>
-              <Text style={styles.chipLabel}>Inverter:</Text>
-              <Text style={styles.chipValue}>{currentBid.inverter}</Text>
-            </View>
-            <View style={styles.chip}>
-              <Text style={styles.chipLabel}>Cable:</Text>
-              <Text style={styles.chipValue}>{currentBid.cable}</Text>
-            </View>
+            {currentBid.panel ? (
+              <View style={styles.chip}>
+                <Text style={styles.chipLabel}>Panel:</Text>
+                <Text style={styles.chipValue}>{currentBid.panel}</Text>
+              </View>
+            ) : null}
+            {currentBid.inverter ? (
+              <View style={styles.chip}>
+                <Text style={styles.chipLabel}>Inverter:</Text>
+                <Text style={styles.chipValue}>{currentBid.inverter}</Text>
+              </View>
+            ) : null}
+            {currentBid.cable ? (
+              <View style={styles.chip}>
+                <Text style={styles.chipLabel}>Cable:</Text>
+                <Text style={styles.chipValue}>{currentBid.cable}</Text>
+              </View>
+            ) : null}
           </View>
 
           {/* Features */}
           <View style={styles.featuresRow}>
             <View style={styles.featureItem}>
               <ShieldCheck size={18} color={GREEN} strokeWidth={2} />
-              <Text style={styles.featureText}>{currentBid.warranty}</Text>
+              <Text style={styles.featureText}>{currentBid.warranty || '—'}</Text>
             </View>
             <View style={styles.featureItem}>
               <Clock size={18} color={GREEN} strokeWidth={2} />
-              <Text style={styles.featureText}>{currentBid.installTime}</Text>
+              <Text style={styles.featureText}>{currentBid.installTime || '—'}</Text>
             </View>
             <View style={styles.featureItem}>
               <CreditCard size={18} color={GREEN} strokeWidth={2} />
-              <Text style={styles.featureText}>EMI available</Text>
+              <Text style={styles.featureText}>
+                {currentBid.emiAvailable ? 'EMI available' : 'EMI N/A'}
+              </Text>
             </View>
           </View>
         </View>
 
-        {/* Token Amount Card */}
+        {/* Finalization / Token Summary Card */}
         <View style={styles.tokenCard}>
-          <Text style={styles.cardHeaderLabel}>Token Amount</Text>
+          <Text style={styles.cardHeaderLabel}>
+            {resolvedTokenAmount !== null ? 'Token Amount' : 'Total Bid Value'}
+          </Text>
           <View style={styles.tokenRow}>
             <View style={styles.tokenIconWrap}>
               <Zap size={18} color={GREEN} strokeWidth={2.2} />
             </View>
             <View style={styles.tokenTextWrap}>
-              <Text style={styles.tokenAmountText}>{tokenAmount}</Text>
+              <Text style={styles.tokenAmountText}>
+                {resolvedTokenAmount !== null
+                  ? formatINR(resolvedTokenAmount)
+                  : currentBid.price || '—'}
+              </Text>
               <Text style={styles.tokenDescText}>
-                A token payment is required to proceed.
+                {resolvedTokenAmount !== null
+                  ? 'A token payment is required to proceed.'
+                  : 'Project Code will be generated upon finalization.'}
               </Text>
             </View>
           </View>
@@ -353,20 +473,22 @@ export default function ConfirmProceedScreen({
 
         {/* Important Terms Card */}
         <View style={styles.importantCard}>
-          <Text style={styles.cardHeaderLabel}>IMORTANT:</Text>
+          <Text style={styles.cardHeaderLabel}>IMPORTANT:</Text>
 
           <View style={styles.bulletList}>
             <View style={styles.bulletItem}>
               <View style={styles.bulletDot} />
               <Text style={styles.bulletText}>
-                This ₹{tokenAmount.toLocaleString('en-IN')} token amount is required to confirm your interest.
+                Finalizing this vendor generates a unique Project Code and closes all other bids on this requirement.
               </Text>
             </View>
 
             <View style={styles.bulletItem}>
               <View style={styles.bulletDot} />
               <Text style={styles.bulletText}>
-                The token amount is non-refundable once the payment is completed.
+                {resolvedTokenAmount !== null
+                  ? `The ${formatINR(resolvedTokenAmount)} token amount is non-refundable once finalized.`
+                  : 'Milestone payments will follow the agreed project schedule.'}
               </Text>
             </View>
 
@@ -384,6 +506,7 @@ export default function ConfirmProceedScreen({
           <Pressable
             accessibilityRole="checkbox"
             accessibilityState={{ checked: agreed }}
+            disabled={finalizeMutation.loading}
             onPress={() => setAgreed((prev) => !prev)}
             style={({ pressed }) => [styles.agreementRow, pressed && styles.pressed]}
           >
@@ -391,13 +514,13 @@ export default function ConfirmProceedScreen({
               {agreed ? <Check size={13} color={GREEN} strokeWidth={2.8} /> : null}
             </View>
             <Text style={styles.agreementText}>
-              I understand and agree that the ₹{tokenAmount.toLocaleString('en-IN')} token amount is non-refundable and I agree to proceed with this bid.
+              I understand and agree to finalize this vendor and proceed with the project agreement.
             </Text>
           </Pressable>
         </View>
       </ScrollView>
 
-      {/* Bottom Sticky Payment Bar */}
+      {/* Bottom Sticky Finalize Bar */}
       <View
         style={[
           styles.footerBar,
@@ -405,25 +528,48 @@ export default function ConfirmProceedScreen({
         ]}
       >
         <View style={styles.footerAmountWrap}>
-          <Text style={styles.footerAmountLabel}>Total amount</Text>
-          <Text style={styles.footerAmountValue}>₹ {tokenAmount}</Text>
+          <Text style={styles.footerAmountLabel}>
+            {resolvedTokenAmount !== null ? 'Total amount' : 'Bid amount'}
+          </Text>
+          <Text style={styles.footerAmountValue}>
+            {resolvedTokenAmount !== null
+              ? formatINR(resolvedTokenAmount)
+              : currentBid.price || '—'}
+          </Text>
         </View>
 
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="Pay Now"
-          accessibilityState={{ disabled: !agreed }}
-          disabled={!agreed}
-          onPress={handlePayNow}
+          accessibilityLabel="Finalize Vendor"
+          accessibilityState={{
+            disabled: !agreed || finalizeMutation.loading,
+            busy: finalizeMutation.loading,
+          }}
+          disabled={!agreed || finalizeMutation.loading}
+          onPress={handleOpenConfirm}
           style={({ pressed }) => [
             styles.payNowButton,
-            !agreed && styles.payNowButtonDisabled,
-            agreed && pressed && styles.pressed,
+            (!agreed || finalizeMutation.loading) && styles.payNowButtonDisabled,
+            agreed && !finalizeMutation.loading && pressed && styles.pressed,
           ]}
         >
-          <Text style={styles.payNowText}>Pay Now</Text>
+          {finalizeMutation.loading ? (
+            <ActivityIndicator size="small" color="#FFFFFF" />
+          ) : (
+            <Text style={styles.payNowText}>Finalize Vendor</Text>
+          )}
         </Pressable>
       </View>
+
+      <ConfirmModal
+        visible={confirmVisible}
+        title="Finalize Vendor?"
+        message={`Finalizing ${currentBid.vendorName} will generate a Project Code and mark all remaining bids as lost. This action cannot be undone.`}
+        confirmLabel="Confirm Finalize"
+        loading={finalizeMutation.loading}
+        onConfirm={handleConfirmFinalize}
+        onCancel={handleCancelConfirm}
+      />
     </View>
   );
 }
@@ -935,5 +1081,32 @@ const styles = StyleSheet.create({
     lineHeight: 16,
     letterSpacing: 0,
     includeFontPadding: false,
+  },
+  emptyWrap: {
+    flex: 1,
+    padding: 20,
+    justifyContent: 'center',
+  },
+  projectCodePill: {
+    backgroundColor: '#ECFDF5',
+    borderWidth: 1,
+    borderColor: '#A7F3D0',
+    borderRadius: 14,
+    paddingHorizontal: 18,
+    paddingVertical: 10,
+    alignItems: 'center',
+    gap: 2,
+  },
+  projectCodeLabel: {
+    fontSize: 10,
+    fontWeight: '700',
+    letterSpacing: 0.8,
+    color: GREEN,
+  },
+  projectCodeValue: {
+    fontSize: 20,
+    fontWeight: '800',
+    color: INK_TITLE,
+    letterSpacing: 0.5,
   },
 });

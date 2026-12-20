@@ -305,14 +305,21 @@ export default function CreateProfileScreen({
       const mapped = fieldErrors(err);
       if (Object.keys(mapped).length > 0) {
         const nextErrors: FieldErrors = { ...mapped };
-        if (mapped.address && !nextErrors.businessAddress) {
-          nextErrors.businessAddress = mapped.address;
+        if ((mapped.address || mapped.business_address) && !nextErrors.businessAddress) {
+          nextErrors.businessAddress = mapped.address ?? mapped.business_address;
         }
-        if (mapped.companyName && !nextErrors.businessName) {
-          nextErrors.businessName = mapped.companyName;
+        if ((mapped.companyName || mapped.company_name || mapped.business_name) && !nextErrors.businessName) {
+          nextErrors.businessName =
+            mapped.companyName ?? mapped.company_name ?? mapped.business_name;
         }
-        if (mapped.name && !nextErrors.fullName) {
-          nextErrors.fullName = mapped.name;
+        if ((mapped.name || mapped.full_name) && !nextErrors.fullName) {
+          nextErrors.fullName = mapped.name ?? mapped.full_name;
+        }
+        if (mapped.gst_number && !nextErrors.gstNumber) {
+          nextErrors.gstNumber = mapped.gst_number;
+        }
+        if (mapped.business_email && !nextErrors.businessEmail) {
+          nextErrors.businessEmail = mapped.business_email;
         }
         setErrors(nextErrors);
       }
@@ -369,7 +376,7 @@ export default function CreateProfileScreen({
               accessibilityLabel={`${t('individual')} profile`}
               accessibilityRole="radio"
               accessibilityState={{ selected: profileType === 'individual' }}
-              onPress={() => { setProfileType('individual'); setErrors({}); }}
+              onPress={() => { setProfileType('individual'); setErrors({}); setApiError(null); }}
               style={({ pressed }) => [
                 styles.profileTypeButton,
                 profileType === 'individual' && styles.profileTypeButtonSelected,
@@ -389,7 +396,7 @@ export default function CreateProfileScreen({
               accessibilityLabel={`${t('company')} profile`}
               accessibilityRole="radio"
               accessibilityState={{ selected: profileType === 'company' }}
-              onPress={() => { setProfileType('company'); setErrors({}); }}
+              onPress={() => { setProfileType('company'); setErrors({}); setApiError(null); }}
               style={({ pressed }) => [
                 styles.profileTypeButton,
                 profileType === 'company' && styles.profileTypeButtonSelected,

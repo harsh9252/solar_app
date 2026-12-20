@@ -1,6 +1,5 @@
-import React, { ComponentRef, useEffect, useRef, useState } from 'react';
+import React, { ComponentRef, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Alert,
   Image,
   Keyboard,
   KeyboardAvoidingView,
@@ -20,6 +19,7 @@ import {
   ChevronDown,
   Upload,
   Check,
+  Clock,
   FileText,
   X,
   MoreHorizontal,
@@ -32,7 +32,22 @@ import {
   pick,
   types,
 } from '@react-native-documents/picker';
+import {
+  BID_ALLOWED_MIME_TYPES,
+  BID_FILE_MAX_BYTES,
+  createBid,
+  getBidErrorMessage,
+  getDeadlineInfo,
+  mapBid422Errors,
+  updateBid,
+  type VendorBid,
+} from '../../../../api/bids';
+import { isApiError } from '../../../../api/errors';
+import { inferMimeType, validateFile } from '../../../../api/upload';
+import { getBrands } from '../../../../api/vendor';
 import AppButton from '../../../components/common/AppButton';
+import StatusBanner from '../../../components/common/StatusBanner';
+import { useVendorStatus } from '../../../../hooks/useVendorStatus';
 
 const GREEN = '#007E3E';
 const BORDER_COLOR = '#E5E5E5';
@@ -72,7 +87,7 @@ export type UploadedDoc = {
   isImage?: boolean;
 };
 
-const PANEL_OPTIONS = [
+const DEFAULT_PANEL_OPTIONS = [
   'Adani 545W',
   'Tata Power Solar 540W',
   'Waaree 540W Mono PERC',
@@ -80,7 +95,7 @@ const PANEL_OPTIONS = [
   'Loom Solar 550W',
 ];
 
-const INVERTER_OPTIONS = [
+const DEFAULT_INVERTER_OPTIONS = [
   'Growatt',
   'Sungrow',
   'Solis',
@@ -89,7 +104,7 @@ const INVERTER_OPTIONS = [
   'Luminous',
 ];
 
-const CABLE_OPTIONS = [
+const DEFAULT_CABLE_OPTIONS = [
   'Polycab',
   'Havells',
   'Finolex',
@@ -97,18 +112,48 @@ const CABLE_OPTIONS = [
   'KEI Solar Cable',
 ];
 
+const DEFAULT_BATTERY_OPTIONS = [
+  'Luminous',
+  'Exide',
+  'Amaron',
+  'Waaree LiFePO4',
+  'Livguard',
+];
+
 export type SubmitBidScreenProps = {
   opportunity?: {
     id?: string;
+    requirementId?: string;
+    bidId?: string | null;
     title?: string;
     subtitle?: string;
     category?: 'new_jobs' | 'amc';
     type?: string;
+    requiresBattery?: boolean;
+    solutionTypes?: string[];
+    biddingDeadline?: string | null;
+    contractDurationMonths?: number | null;
+    existingBid?: VendorBid | null;
   };
   onBack?: () => void;
-  onSubmitSuccess?: () => void;
+  onSubmitSuccess?: (bid?: VendorBid) => void;
   onReportProject?: () => void;
 };
+
+function mergeBrandOptions(vendorBrands: string[], defaults: string[]): string[] {
+  const seen = new Set<string>();
+  const merged: string[] = [];
+  for (const item of [...vendorBrands, ...defaults]) {
+    const clean = item.trim();
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      merged.push(clean);
+    }
+  }
+  return merged;
+}
 
 export default function SubmitBidScreen({
   opportunity,
@@ -117,28 +162,108 @@ export default function SubmitBidScreen({
   onReportProject,
 }: SubmitBidScreenProps) {
   const insets = useSafeAreaInsets();
+  const vendorStatus = useVendorStatus();
   const [menuOpen, setMenuOpen] = useState(false);
+
+  const requirementId = opportunity?.requirementId || opportunity?.id || '';
+  const existingBid = opportunity?.existingBid ?? null;
+  const [editBidId, setEditBidId] = useState<string | null>(
+    existingBid?.id || opportunity?.bidId || null,
+  );
+  const [duplicateConflict, setDuplicateConflict] = useState(false);
+  const isEditMode = Boolean(editBidId) || duplicateConflict;
+
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const deadlineInfo = getDeadlineInfo(
+    opportunity?.biddingDeadline ?? existingBid?.biddingDeadline ?? null,
+    nowMs,
+  );
+  const bidDisabled =
+    (!vendorStatus.loading && !vendorStatus.canBid) || deadlineInfo.isExpired;
 
   const isAMC =
     opportunity?.category === 'amc' ||
-    opportunity?.id?.startsWith('amc-') ||
+    existingBid?.category === 'amc' ||
     (opportunity?.subtitle?.includes('12 Months') ?? false);
 
-  const title = isAMC ? 'Review AMC Opportunity' : 'Submit Bid';
-  const subtitle = opportunity?.subtitle || 'Rooftop Solar • Chandigarh';
+  const requiresBattery = Boolean(
+    opportunity?.requiresBattery ||
+      opportunity?.solutionTypes?.some(st =>
+        st.toLowerCase().includes('battery'),
+      ),
+  );
+
+  const title = isAMC
+    ? 'Review AMC Opportunity'
+    : isEditMode
+      ? 'Edit Bid'
+      : 'Submit Bid';
+  const subtitle = opportunity?.subtitle || opportunity?.title || 'Solar Opportunity';
+
+  // Brand suggestions from GET /vendor/brands
+  const [panelOptions, setPanelOptions] = useState<string[]>(DEFAULT_PANEL_OPTIONS);
+  const [inverterOptions, setInverterOptions] = useState<string[]>(DEFAULT_INVERTER_OPTIONS);
+  const [cableOptions, setCableOptions] = useState<string[]>(DEFAULT_CABLE_OPTIONS);
+  const [batteryOptions, setBatteryOptions] = useState<string[]>(DEFAULT_BATTERY_OPTIONS);
+
+  useEffect(() => {
+    const timer = setInterval(() => setNowMs(Date.now()), 30000);
+    return () => clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    getBrands()
+      .then(brands => {
+        if (!active) return;
+        const pOpts = mergeBrandOptions(brands.panels, DEFAULT_PANEL_OPTIONS);
+        const iOpts = mergeBrandOptions(brands.inverters, DEFAULT_INVERTER_OPTIONS);
+        const cOpts = mergeBrandOptions(brands.cables, DEFAULT_CABLE_OPTIONS);
+        const bOpts = mergeBrandOptions(brands.batteries, DEFAULT_BATTERY_OPTIONS);
+        setPanelOptions(pOpts);
+        setInverterOptions(iOpts);
+        setCableOptions(cOpts);
+        setBatteryOptions(bOpts);
+
+        // Prefill suggestions from /vendor/brands when creating a new bid
+        if (!existingBid) {
+          if (brands.panels.length > 0) setPanelType(prev => prev || brands.panels[0]);
+          if (brands.inverters.length > 0) setInverterType(prev => prev || brands.inverters[0]);
+          if (brands.cables.length > 0) setCableType(prev => prev || brands.cables[0]);
+          if (requiresBattery && brands.batteries.length > 0) {
+            setBatteryType(prev => prev || brands.batteries[0]);
+          }
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [existingBid, requiresBattery]);
 
   // AMC Form State
-  const [amcTotalVisit, setAmcTotalVisit] = useState('');
-  const [amcMonthlyPayment, setAmcMonthlyPayment] = useState('');
+  const [amcTotalVisit, setAmcTotalVisit] = useState(
+    existingBid?.totalVisits !== undefined && existingBid?.totalVisits !== null
+      ? String(existingBid.totalVisits)
+      : '',
+  );
+  const [amcMonthlyPayment, setAmcMonthlyPayment] = useState(
+    existingBid?.monthlyPayment
+      ? String(existingBid.monthlyPayment).replace(/[^0-9.]/g, '')
+      : '',
+  );
   const [coverageInput, setCoverageInput] = useState('');
-  const [coverageChips, setCoverageChips] = useState<string[]>([
-    'Air Conditioning',
-    'Deep Cleaning',
-  ]);
+  const [coverageChips, setCoverageChips] = useState<string[]>(() =>
+    existingBid?.coverage
+      ? existingBid.coverage.split(',').map(s => s.trim()).filter(Boolean)
+      : ['Cleaning', 'Preventive Maintenance'],
+  );
 
-  const calculatedFullPayment = amcMonthlyPayment
-    ? (parseFloat(amcMonthlyPayment.replace(/,/g, '')) * 12).toLocaleString('en-IN')
-    : '';
+  const calculatedFullPayment = useMemo(() => {
+    const clean = amcMonthlyPayment.replace(/,/g, '').trim();
+    if (!clean || Number.isNaN(Number(clean))) return '';
+    return String(Math.round(Number(clean) * (opportunity?.contractDurationMonths || 12)));
+  }, [amcMonthlyPayment, opportunity?.contractDurationMonths]);
 
   const removeCoverageChip = (chip: string) => {
     setCoverageChips((prev) => prev.filter((c) => c !== chip));
@@ -151,21 +276,42 @@ export default function SubmitBidScreen({
     }
   };
 
-  // Form State
-  const [panelType, setPanelType] = useState('');
-  const [inverterType, setInverterType] = useState('');
-  const [cableType, setCableType] = useState('');
-  const [warrantyYears, setWarrantyYears] = useState('');
-  const [installationWeeks, setInstallationWeeks] = useState('');
+  // Form State (prefilled when editing an existing bid)
+  const [panelType, setPanelType] = useState(existingBid?.panelBrand ?? '');
+  const [inverterType, setInverterType] = useState(existingBid?.inverterBrand ?? '');
+  const [cableType, setCableType] = useState(existingBid?.cableBrand ?? '');
+  const [batteryType, setBatteryType] = useState(existingBid?.batteryBrand ?? '');
+  const [warrantyYears, setWarrantyYears] = useState(existingBid?.warrantyYears ?? '');
+  const [installationWeeks, setInstallationWeeks] = useState(
+    existingBid?.installWeeks ?? '',
+  );
   const [uploadedFiles, setUploadedFiles] = useState<UploadedDoc[]>([]);
-  const [projectPrice, setProjectPrice] = useState('');
-  const [subsidyPrice, setSubsidyPrice] = useState('');
-  const [emiAvailable, setEmiAvailable] = useState(false);
+  const [projectPrice, setProjectPrice] = useState(
+    existingBid?.totalPrice !== null && existingBid?.totalPrice !== undefined
+      ? String(existingBid.totalPrice)
+      : '',
+  );
+  const [subsidyPrice, setSubsidyPrice] = useState(
+    existingBid?.subsidyEstimate !== null && existingBid?.subsidyEstimate !== undefined
+      ? String(existingBid.subsidyEstimate)
+      : '',
+  );
+  const [paymentTerms, setPaymentTerms] = useState(
+    existingBid?.paymentTerms ?? '',
+  );
+  const [specs, setSpecs] = useState(existingBid?.specs ?? '');
+  const [emiAvailable, setEmiAvailable] = useState(
+    Boolean(existingBid?.financingAssist),
+  );
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
 
   const warrantyInputRef = useRef<ComponentRef<typeof TextInput>>(null);
   const installationInputRef = useRef<ComponentRef<typeof TextInput>>(null);
   const projectPriceInputRef = useRef<ComponentRef<typeof TextInput>>(null);
   const subsidyPriceInputRef = useRef<ComponentRef<typeof TextInput>>(null);
+  const paymentTermsInputRef = useRef<ComponentRef<typeof TextInput>>(null);
+  const specsInputRef = useRef<ComponentRef<typeof TextInput>>(null);
   const amcTotalVisitInputRef = useRef<ComponentRef<typeof TextInput>>(null);
   const amcMonthlyPaymentInputRef = useRef<ComponentRef<typeof TextInput>>(null);
   const amcCoverageInputRef = useRef<ComponentRef<typeof TextInput>>(null);
@@ -214,11 +360,14 @@ export default function SubmitBidScreen({
     | 'panel'
     | 'inverter'
     | 'cable'
+    | 'battery'
     | 'warranty'
     | 'installation'
     | 'upload'
     | 'projectPrice'
     | 'subsidyPrice'
+    | 'paymentTerms'
+    | 'specs'
     | 'amcTotalVisit'
     | 'amcMonthlyPayment'
     | 'amcCoverage'
@@ -229,17 +378,21 @@ export default function SubmitBidScreen({
     panelType?: string;
     inverterType?: string;
     cableType?: string;
+    batteryType?: string;
     warrantyYears?: string;
     installationWeeks?: string;
     uploadedFiles?: string;
     projectPrice?: string;
     subsidyPrice?: string;
+    paymentTerms?: string;
+    specs?: string;
     amcTotalVisit?: string;
     amcMonthlyPayment?: string;
+    [key: string]: string | undefined;
   }>({});
 
   // Dropdown modal state
-  const [dropdownType, setDropdownType] = useState<'panel' | 'inverter' | 'cable' | null>(null);
+  const [dropdownType, setDropdownType] = useState<'panel' | 'inverter' | 'cable' | 'battery' | null>(null);
 
   const handleSelectOption = (value: string) => {
     if (dropdownType === 'panel') {
@@ -254,6 +407,10 @@ export default function SubmitBidScreen({
       setCableType(value);
       setErrors(prev => ({ ...prev, cableType: undefined }));
     }
+    if (dropdownType === 'battery') {
+      setBatteryType(value);
+      setErrors(prev => ({ ...prev, batteryType: undefined }));
+    }
     setDropdownType(null);
   };
 
@@ -265,52 +422,58 @@ export default function SubmitBidScreen({
       });
 
       const newDocs: UploadedDoc[] = [];
+      let validationError: string | null = null;
       picked.forEach((file, index) => {
-        const name = file.name ?? `Solar_Doc_${index + 1}`;
-        if (file.size && file.size > MAX_FILE_SIZE) {
-          Alert.alert('File too large', `${name} exceeds 10MB limit.`);
+        const name = file.name ?? `Bid_Doc_${index + 1}`;
+        const mime = inferMimeType(name, file.type);
+        const check = validateFile(
+          {
+            uri: file.uri,
+            name,
+            type: mime,
+            size: typeof file.size === 'number' ? file.size : undefined,
+          },
+          {
+            maxSizeBytes: BID_FILE_MAX_BYTES,
+            allowedTypes: BID_ALLOWED_MIME_TYPES,
+          },
+        );
+        if (!check.valid) {
+          validationError = check.error || 'Invalid file selected.';
           return;
         }
-        const isImg =
-          (file.type && file.type.startsWith('image/')) ||
-          name.toLowerCase().endsWith('.jpg') ||
-          name.toLowerCase().endsWith('.jpeg') ||
-          name.toLowerCase().endsWith('.png');
+        const isImg = mime.startsWith('image/');
 
         newDocs.push({
           id: `${Date.now()}-${index}`,
           uri: file.uri,
-          name: name,
-          size: file.size ?? 1.5 * 1024 * 1024,
-          type: file.type ?? (isImg ? 'image/jpeg' : 'application/pdf'),
+          name,
+          size: typeof file.size === 'number' ? file.size : undefined,
+          type: mime,
           isImage: isImg,
         });
       });
 
+      if (validationError) {
+        setErrors(prev => ({ ...prev, uploadedFiles: validationError! }));
+      }
       if (newDocs.length > 0) {
         setUploadedFiles(prev => [...prev, ...newDocs]);
-        setErrors(prev => ({ ...prev, uploadedFiles: undefined }));
+        if (!validationError) {
+          setErrors(prev => ({ ...prev, uploadedFiles: undefined }));
+        }
       }
     } catch (err) {
       if (isErrorWithCode(err) && err.code === errorCodes.OPERATION_CANCELED) {
         return;
       }
-      // Graceful fallback for simulator / test devices where system document picker permission is restricted
-      const samplePhotos = [
-        'https://images.unsplash.com/photo-1509391365360-2e959784a276?w=600&auto=format&fit=crop&q=80',
-        'https://images.unsplash.com/photo-1508873696983-2df5293cb395?w=600&auto=format&fit=crop&q=80',
-      ];
-      const nextIndex = uploadedFiles.length % samplePhotos.length;
-      const demoDoc: UploadedDoc = {
-        id: Date.now().toString(),
-        uri: samplePhotos[nextIndex],
-        name: `Rooftop_Solar_Photo_${uploadedFiles.length + 1}.jpg`,
-        size: 2.1 * 1024 * 1024,
-        type: 'image/jpeg',
-        isImage: true,
-      };
-      setUploadedFiles(prev => [...prev, demoDoc]);
-      setErrors(prev => ({ ...prev, uploadedFiles: undefined }));
+      setErrors(prev => ({
+        ...prev,
+        uploadedFiles:
+          err instanceof Error && err.message
+            ? err.message
+            : 'Unable to open file picker. Please try again.',
+      }));
     }
   };
 
@@ -318,7 +481,10 @@ export default function SubmitBidScreen({
     setUploadedFiles(prev => prev.filter(f => f.id !== id));
   };
 
-  const handleSubmit = () => {
+  const handleSubmit = async () => {
+    if (bidDisabled || submitting) return;
+    setSubmitError(null);
+
     if (isAMC) {
       const nextAmcErrors: typeof errors = {};
       if (!amcTotalVisit.trim()) nextAmcErrors.amcTotalVisit = 'Please enter total visit';
@@ -329,20 +495,66 @@ export default function SubmitBidScreen({
         setErrors(nextAmcErrors);
         return;
       }
+
       setErrors({});
-      onSubmitSuccess?.();
+      setSubmitting(true);
+      try {
+        const cleanMonthly = amcMonthlyPayment.replace(/,/g, '').trim();
+        const fullPay = calculatedFullPayment || cleanMonthly;
+        const durationMonths = opportunity?.contractDurationMonths || 12;
+        const payload = {
+          requirementId,
+          totalPrice: fullPay,
+          paymentTerms: 'Monthly / Annual AMC schedule',
+          warranty: { workmanship: '12 Months AMC Coverage' },
+          installTimelineDays: 7,
+          specs: `AMC coverage: ${coverageChips.join(', ') || 'Standard Maintenance'}`,
+          financingAssist: false,
+          items: coverageChips.length > 0 ? coverageChips : ['Annual Maintenance'],
+          isAmc: true,
+          monthlyPayment: cleanMonthly,
+          fullPayment: fullPay,
+          totalVisits: amcTotalVisit.trim(),
+          coverage: coverageChips.join(', '),
+          contractDurationMonths: durationMonths,
+          biddingDeadline:
+            opportunity?.biddingDeadline ?? existingBid?.biddingDeadline ?? null,
+        };
+        const saved = editBidId
+          ? await updateBid(editBidId, payload)
+          : await createBid(payload);
+        onSubmitSuccess?.(saved);
+      } catch (err) {
+        if (isApiError(err) && err.status === 422) {
+          setErrors(mapBid422Errors(err));
+          setSubmitError(err.message);
+        } else if (isApiError(err) && err.status === 409) {
+          setDuplicateConflict(true);
+          setSubmitError(getBidErrorMessage(err));
+        } else {
+          setSubmitError(getBidErrorMessage(err));
+        }
+      } finally {
+        setSubmitting(false);
+      }
       return;
     }
 
     const nextErrors: typeof errors = {};
-    if (!panelType.trim()) nextErrors.panelType = 'Please select panel type';
-    if (!inverterType.trim()) nextErrors.inverterType = 'Please select inverter type';
-    if (!cableType.trim()) nextErrors.cableType = 'Please select cable type';
+    if (!panelType.trim()) nextErrors.panelType = 'Please select panel brand';
+    if (!inverterType.trim()) nextErrors.inverterType = 'Please select inverter brand';
+    if (!cableType.trim()) nextErrors.cableType = 'Please select cable brand';
+    if (requiresBattery && !batteryType.trim()) {
+      nextErrors.batteryType = 'Please select battery brand';
+    }
     if (!warrantyYears.trim()) nextErrors.warrantyYears = 'Enter warranty';
     if (!installationWeeks.trim()) nextErrors.installationWeeks = 'Enter weeks';
-    if (uploadedFiles.length === 0) nextErrors.uploadedFiles = 'Please upload document';
-    if (!projectPrice.trim()) nextErrors.projectPrice = 'Please enter project price';
-    if (!subsidyPrice.trim()) nextErrors.subsidyPrice = 'Please enter estimated subsidy amount';
+    if (!isEditMode && uploadedFiles.length === 0) {
+      nextErrors.uploadedFiles = 'Please upload quotation/document';
+    }
+    if (!projectPrice.trim()) nextErrors.projectPrice = 'Please enter total price';
+    if (!paymentTerms.trim()) nextErrors.paymentTerms = 'Please enter payment terms';
+    if (!specs.trim()) nextErrors.specs = 'Please enter technical specs';
 
     if (Object.keys(nextErrors).length > 0) {
       setErrors(nextErrors);
@@ -350,7 +562,75 @@ export default function SubmitBidScreen({
     }
 
     setErrors({});
-    onSubmitSuccess?.();
+    setSubmitting(true);
+    try {
+      const weeksNum = Math.max(1, Number(installationWeeks.replace(/[^0-9.]/g, '')) || 1);
+      const installTimelineDays = Math.round(weeksNum * 7);
+      const warrantyClean = warrantyYears.trim();
+      const itemsList = [
+        panelType.trim(),
+        inverterType.trim(),
+        cableType.trim(),
+        ...(requiresBattery && batteryType.trim() ? [batteryType.trim()] : []),
+      ].filter(Boolean);
+
+      const docs = uploadedFiles.map(f => ({
+        uri: f.uri,
+        name: f.name,
+        type: f.type || inferMimeType(f.name),
+        size: f.size,
+      }));
+
+      const payload = {
+        requirementId,
+        totalPrice: projectPrice.replace(/,/g, '').trim(),
+        paymentTerms: paymentTerms.trim(),
+        warranty: {
+          panel: `${warrantyClean} yrs`,
+          inverter: `${warrantyClean} yrs`,
+          workmanship: `${warrantyClean} yrs`,
+        },
+        installTimelineDays,
+        panelBrand: panelType.trim(),
+        inverterBrand: inverterType.trim(),
+        cableBrand: cableType.trim(),
+        ...(requiresBattery && batteryType.trim()
+          ? { batteryBrand: batteryType.trim() }
+          : {}),
+        specs: specs.trim(),
+        financingAssist: emiAvailable,
+        items: itemsList,
+        documents: docs.length > 0 ? docs : undefined,
+        ...(subsidyPrice.trim()
+          ? { subsidyEstimate: subsidyPrice.replace(/,/g, '').trim() }
+          : {}),
+        biddingDeadline:
+          opportunity?.biddingDeadline ?? existingBid?.biddingDeadline ?? null,
+      };
+
+      const saved = editBidId
+        ? await updateBid(editBidId, payload)
+        : await createBid(payload);
+      onSubmitSuccess?.(saved);
+    } catch (err) {
+      if (isApiError(err) && err.status === 422) {
+        setErrors(mapBid422Errors(err));
+        setSubmitError(err.message);
+      } else if (isApiError(err) && err.status === 409) {
+        setDuplicateConflict(true);
+        const errObj = err.details && typeof err.details === 'object' && !Array.isArray(err.details)
+          ? (err.details as Record<string, unknown>)
+          : null;
+        if (errObj && typeof errObj.bidId === 'string' && errObj.bidId) {
+          setEditBidId(errObj.bidId);
+        }
+        setSubmitError(getBidErrorMessage(err));
+      } else {
+        setSubmitError(getBidErrorMessage(err));
+      }
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   if (isAMC) {
@@ -406,6 +686,32 @@ export default function SubmitBidScreen({
             keyboardShouldPersistTaps="handled"
           >
             {/* Field 1: Contract Duration */}
+            {!vendorStatus.loading && !vendorStatus.canBid && vendorStatus.bannerMessage ? (
+              <StatusBanner
+                message={vendorStatus.bannerMessage}
+                variant={vendorStatus.bannerVariant}
+                style={{ marginBottom: 8 }}
+              />
+            ) : null}
+            {deadlineInfo.hasDeadline ? (
+              <StatusBanner
+                message={
+                  deadlineInfo.isExpired
+                    ? 'Bidding deadline passed — Submit and Edit are disabled.'
+                    : `Bidding closes in ${deadlineInfo.label}`
+                }
+                variant={deadlineInfo.isExpired ? 'error' : 'info'}
+                style={{ marginBottom: 8 }}
+              />
+            ) : null}
+            {submitError ? (
+              <StatusBanner
+                message={submitError}
+                variant="error"
+                onDismiss={() => setSubmitError(null)}
+                style={{ marginBottom: 8 }}
+              />
+            ) : null}
             <View style={styles.amcFieldGroup}>
               <Text style={styles.amcFieldLabel}>Contract Duration</Text>
               <View style={styles.amcDisabledInput}>
@@ -574,9 +880,11 @@ export default function SubmitBidScreen({
           ]}
         >
           <AppButton
-            accessibilityLabel="Submit Bid"
+            accessibilityLabel={isEditMode ? 'Edit Bid' : 'Submit Bid'}
             height={48}
-            title="Submit Bid"
+            title={isEditMode ? 'Edit Bid' : 'Submit Bid'}
+            loading={submitting}
+            disabled={bidDisabled || submitting || (duplicateConflict && !editBidId)}
             onPress={handleSubmit}
           />
         </View>
@@ -663,6 +971,37 @@ export default function SubmitBidScreen({
           showsVerticalScrollIndicator={false}
           keyboardShouldPersistTaps="handled"
         >
+          {deadlineInfo.hasDeadline ? (
+            <View
+              style={[
+                styles.deadlineBanner,
+                deadlineInfo.isExpired && styles.deadlineBannerExpired,
+              ]}
+            >
+              <Clock
+                size={15}
+                color={deadlineInfo.isExpired ? '#B91C1C' : GREEN}
+                strokeWidth={2.2}
+              />
+              <Text
+                style={[
+                  styles.deadlineBannerText,
+                  deadlineInfo.isExpired && styles.deadlineBannerTextExpired,
+                ]}
+              >
+                {deadlineInfo.isExpired
+                  ? 'Bidding deadline passed — Submit and Edit are disabled'
+                  : `Bidding closes in ${deadlineInfo.label}`}
+              </Text>
+            </View>
+          ) : null}
+          {submitError ? (
+            <StatusBanner
+              message={submitError}
+              variant="error"
+              onDismiss={() => setSubmitError(null)}
+            />
+          ) : null}
         {/* FIELD 1: Select Panel Type */}
         <View style={[styles.fieldGroup, dropdownType === 'panel' && styles.fieldGroupOpen]}>
           <Text style={styles.fieldLabel}>Select Panel Type</Text>
@@ -693,7 +1032,7 @@ export default function SubmitBidScreen({
           </Pressable>
           {dropdownType === 'panel' && (
             <View style={styles.inlineDropdownList}>
-              {PANEL_OPTIONS.map((opt) => {
+              {panelOptions.map((opt) => {
                 const selected = panelType === opt;
                 return (
                   <Pressable
@@ -751,7 +1090,7 @@ export default function SubmitBidScreen({
           </Pressable>
           {dropdownType === 'inverter' && (
             <View style={styles.inlineDropdownList}>
-              {INVERTER_OPTIONS.map((opt) => {
+              {inverterOptions.map((opt) => {
                 const selected = inverterType === opt;
                 return (
                   <Pressable
@@ -809,7 +1148,7 @@ export default function SubmitBidScreen({
           </Pressable>
           {dropdownType === 'cable' && (
             <View style={styles.inlineDropdownList}>
-              {CABLE_OPTIONS.map((opt) => {
+              {cableOptions.map((opt) => {
                 const selected = cableType === opt;
                 return (
                   <Pressable
@@ -836,6 +1175,66 @@ export default function SubmitBidScreen({
           )}
           {errors.cableType ? <Text style={styles.errorText}>{errors.cableType}</Text> : null}
         </View>
+
+        {/* FIELD 3B: Select Battery Type (only if requirement needs battery) */}
+        {requiresBattery ? (
+          <View style={[styles.fieldGroup, dropdownType === 'battery' && styles.fieldGroupOpen]}>
+            <Text style={styles.fieldLabel}>Select Battery Brand</Text>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Select Battery Brand"
+              onPress={() => {
+                Keyboard.dismiss();
+                setFocusedField('battery');
+                setDropdownType(prev => (prev === 'battery' ? null : 'battery'));
+              }}
+              style={[
+                styles.selectFrame,
+                focusedField === 'battery' && styles.frameFocused,
+                Boolean(errors.batteryType) && styles.frameError,
+              ]}
+            >
+              <Text
+                style={[
+                  styles.selectValueText,
+                  !batteryType && styles.placeholderText,
+                ]}
+                numberOfLines={1}
+              >
+                {batteryType || 'e.g. Luminous'}
+              </Text>
+              <ChevronDown size={18} color={TEXT_MUTED} strokeWidth={2} />
+            </Pressable>
+            {dropdownType === 'battery' && (
+              <View style={styles.inlineDropdownList}>
+                {batteryOptions.map((opt) => {
+                  const selected = batteryType === opt;
+                  return (
+                    <Pressable
+                      key={opt}
+                      onPress={() => handleSelectOption(opt)}
+                      style={[
+                        styles.inlineDropdownOption,
+                        selected && styles.inlineDropdownOptionSelected,
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.inlineDropdownText,
+                          selected && styles.inlineDropdownTextSelected,
+                        ]}
+                      >
+                        {opt}
+                      </Text>
+                      {selected && <Check size={15} color={GREEN} strokeWidth={2.5} />}
+                    </Pressable>
+                  );
+                })}
+              </View>
+            )}
+            {errors.batteryType ? <Text style={styles.errorText}>{errors.batteryType}</Text> : null}
+          </View>
+        ) : null}
 
         {/* FIELD 4 & 5: Total Warranty & Total Installation est. (2 Columns) */}
         <View
@@ -1074,6 +1473,92 @@ export default function SubmitBidScreen({
           {errors.subsidyPrice ? <Text style={styles.errorText}>{errors.subsidyPrice}</Text> : null}
         </View>
 
+        {/* FIELD 8B: Payment Terms */}
+        <View
+          style={styles.fieldGroup}
+          onLayout={e => {
+            fieldYRef.current.paymentTerms = e.nativeEvent.layout.y;
+          }}
+        >
+          <Text style={styles.fieldLabel}>Payment Terms</Text>
+          <Pressable
+            onPress={() => {
+              setFocusedField('paymentTerms');
+              paymentTermsInputRef.current?.focus();
+              scrollToFieldKey('paymentTerms');
+            }}
+            style={[
+              styles.inputFrame,
+              focusedField === 'paymentTerms' && styles.frameFocused,
+              Boolean(errors.paymentTerms) && styles.frameError,
+            ]}
+          >
+            <TextInput
+              ref={paymentTermsInputRef}
+              style={styles.textInput}
+              placeholder="e.g. 50% advance, 40% delivery, 10% completion"
+              placeholderTextColor={TEXT_MUTED}
+              value={paymentTerms}
+              onFocus={() => {
+                setFocusedField('paymentTerms');
+                scrollToFieldKey('paymentTerms');
+              }}
+              onChangeText={text => {
+                setPaymentTerms(text);
+                if (errors.paymentTerms) {
+                  setErrors(prev => ({ ...prev, paymentTerms: undefined }));
+                }
+              }}
+            />
+          </Pressable>
+          {errors.paymentTerms ? (
+            <Text style={styles.errorText}>{errors.paymentTerms}</Text>
+          ) : null}
+        </View>
+
+        {/* FIELD 8C: Technical Specifications */}
+        <View
+          style={styles.fieldGroup}
+          onLayout={e => {
+            fieldYRef.current.specs = e.nativeEvent.layout.y;
+          }}
+        >
+          <Text style={styles.fieldLabel}>Technical Specifications</Text>
+          <Pressable
+            onPress={() => {
+              setFocusedField('specs');
+              specsInputRef.current?.focus();
+              scrollToFieldKey('specs');
+            }}
+            style={[
+              styles.specsFrame,
+              focusedField === 'specs' && styles.frameFocused,
+              Boolean(errors.specs) && styles.frameError,
+            ]}
+          >
+            <TextInput
+              ref={specsInputRef}
+              style={styles.specsInput}
+              placeholder="e.g. Mono PERC half-cut modules, GI mounting structure, earthing kit"
+              placeholderTextColor={TEXT_MUTED}
+              multiline
+              textAlignVertical="top"
+              value={specs}
+              onFocus={() => {
+                setFocusedField('specs');
+                scrollToFieldKey('specs');
+              }}
+              onChangeText={text => {
+                setSpecs(text);
+                if (errors.specs) {
+                  setErrors(prev => ({ ...prev, specs: undefined }));
+                }
+              }}
+            />
+          </Pressable>
+          {errors.specs ? <Text style={styles.errorText}>{errors.specs}</Text> : null}
+        </View>
+
         {/* FIELD 9: EMI Payment Available Checkbox */}
         <Pressable
           accessibilityRole="checkbox"
@@ -1099,10 +1584,19 @@ export default function SubmitBidScreen({
           { paddingBottom: Math.max(insets.bottom + 12, 18) },
         ]}
       >
+        {!vendorStatus.loading && !vendorStatus.canBid && vendorStatus.bannerMessage ? (
+          <StatusBanner
+            message={vendorStatus.bannerMessage}
+            variant={vendorStatus.bannerVariant}
+            style={{ marginBottom: 10 }}
+          />
+        ) : null}
         <AppButton
-          accessibilityLabel="Submit Bid"
+          accessibilityLabel={isEditMode ? 'Edit Bid' : 'Submit Bid'}
           height={48}
-          title="Submit Bid"
+          title={isEditMode ? 'Edit Bid' : 'Submit Bid'}
+          loading={submitting}
+          disabled={bidDisabled || submitting || (duplicateConflict && !editBidId)}
           onPress={handleSubmit}
         />
       </View>
@@ -1731,5 +2225,51 @@ const styles = StyleSheet.create({
     letterSpacing: 0,
     color: '#3E3E3E',
     includeFontPadding: false,
+  },
+  deadlineBanner: {
+    width: '100%',
+    maxWidth: 342,
+    alignSelf: 'center',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: '#E8F5E9',
+    borderWidth: 1,
+    borderColor: '#C8E6C9',
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+  },
+  deadlineBannerExpired: {
+    backgroundColor: '#FEF2F2',
+    borderColor: '#FECACA',
+  },
+  deadlineBannerText: {
+    flex: 1,
+    fontFamily: 'Manrope',
+    fontWeight: '600',
+    fontSize: 13,
+    color: GREEN,
+  },
+  deadlineBannerTextExpired: {
+    color: '#B91C1C',
+  },
+  specsFrame: {
+    width: '100%',
+    minHeight: 84,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: BORDER_COLOR,
+    backgroundColor: '#FFFFFF',
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+  },
+  specsInput: {
+    minHeight: 64,
+    fontFamily: 'Manrope',
+    fontWeight: '500',
+    fontSize: 14,
+    color: TEXT_DARK,
+    padding: 0,
   },
 });

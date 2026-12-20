@@ -14,7 +14,14 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ArrowLeft, ChevronDown, Check } from 'lucide-react-native';
+import {
+  getBidErrorMessage,
+  mapBid422Errors,
+  reportOpportunity,
+} from '../../../../api/bids';
+import { isApiError } from '../../../../api/errors';
 import AppButton from '../../../components/common/AppButton';
+import StatusBanner from '../../../components/common/StatusBanner';
 
 const GREEN = '#007E3E';
 const BORDER_COLOR = '#E5E5E5';
@@ -56,6 +63,7 @@ const REASON_OPTIONS = [
 export type ReportProjectScreenProps = {
   opportunity?: {
     id?: string;
+    requirementId?: string;
     title?: string;
     subtitle?: string;
   };
@@ -74,6 +82,8 @@ export default function ReportProjectScreen({
   const [modalVisible, setModalVisible] = useState(false);
   const [focusedField, setFocusedField] = useState<'reason' | 'description' | null>(null);
   const [errors, setErrors] = useState<{ reason?: string; description?: string }>({});
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const descriptionInputRef = useRef<ComponentRef<typeof TextInput>>(null);
   const scrollViewRef = useRef<ComponentRef<typeof ScrollView>>(null);
   const descriptionYRef = useRef(0);
@@ -102,9 +112,11 @@ export default function ReportProjectScreen({
   }, [focusedField]);
 
   const title = 'Report Project';
-  const subtitle = opportunity?.subtitle || 'Rooftop Solar 5kW';
+  const subtitle = opportunity?.subtitle || opportunity?.title || 'Solar Opportunity';
+  const requirementId = opportunity?.requirementId || opportunity?.id || '';
 
-  const handleSubmit = () => {
+  const handleSubmit = async () => {
+    if (submitting) return;
     const nextErrors: { reason?: string; description?: string } = {};
     if (!selectedReason.trim()) {
       nextErrors.reason = 'Please select a report reason';
@@ -116,8 +128,30 @@ export default function ReportProjectScreen({
       setErrors(nextErrors);
       return;
     }
+
     setErrors({});
-    onSubmitReport?.();
+    setSubmitError(null);
+    setSubmitting(true);
+    try {
+      await reportOpportunity(requirementId, {
+        reason: selectedReason.trim(),
+        description: description.trim(),
+      });
+      onSubmitReport?.();
+    } catch (err) {
+      if (isApiError(err) && err.status === 422) {
+        const mapped = mapBid422Errors(err);
+        setErrors({
+          reason: mapped.reason,
+          description: mapped.description,
+        });
+        setSubmitError(err.message);
+      } else {
+        setSubmitError(getBidErrorMessage(err));
+      }
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -165,6 +199,13 @@ export default function ReportProjectScreen({
           showsVerticalScrollIndicator={false}
           keyboardShouldPersistTaps="handled"
         >
+          {submitError ? (
+            <StatusBanner
+              message={submitError}
+              variant="error"
+              onDismiss={() => setSubmitError(null)}
+            />
+          ) : null}
           {/* FIELD 1: Report Reason */}
           <View style={[styles.fieldGroup, modalVisible && styles.fieldGroupOpen]}>
             <Text style={styles.fieldLabel}>Report Reason</Text>
@@ -200,6 +241,8 @@ export default function ReportProjectScreen({
                   return (
                     <Pressable
                       key={reason}
+                      accessibilityRole="button"
+                      accessibilityLabel={reason}
                       onPress={() => {
                         setSelectedReason(reason);
                         if (errors.reason) {
@@ -293,6 +336,8 @@ export default function ReportProjectScreen({
           accessibilityLabel="Submit Report"
           height={48}
           title="Submit"
+          loading={submitting}
+          disabled={submitting}
           onPress={handleSubmit}
         />
       </View>

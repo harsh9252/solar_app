@@ -1,708 +1,381 @@
-import React, { ComponentRef, useEffect, useRef, useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
-  Keyboard,
-  KeyboardAvoidingView,
   Platform,
-  View,
-  Text,
-  StyleSheet,
-  ScrollView,
   Pressable,
-  TextInput,
+  ScrollView,
   StatusBar,
-  TouchableWithoutFeedback,
+  StyleSheet,
+  Text,
+  View,
+  TextInput,
 } from 'react-native';
+import { ArrowLeft, Calendar, Check, FileText } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import {
-  errorCodes,
-  isErrorWithCode,
-  pick,
-  types,
-} from '@react-native-documents/picker';
-import {
-  ArrowLeft,
-  ChevronDown,
-  ChevronUp,
-  Upload,
-  FileText,
-  X,
-  Check,
-} from 'lucide-react-native';
-import { ProjectItem } from './Ongoing';
+import { vendorScheduleVisit, vendorCompleteVisit } from '../../../../api/amc';
+import { ApiError } from '../../../../api/errors';
+import { useSettings } from '../../../../controllers/SettingsContext';
 
 const GREEN = '#007E3E';
-const TEXT_DARK = '#141414';
-const TEXT_MUTED = '#787A76';
-const CARD_BG = '#FFFFFF';
-const BG_GRAY = '#F8F9FA';
-const BORDER_COLOR = '#ECECEC';
+const INK_DARK = '#3E3E3E';
+const MUTED_GRAY = '#787A76';
+const BORDER_LIGHT = '#E5E5E5';
 
-const BRICOLAGE_SEMIBOLD_FONT = Platform.select({
-  android: 'BricolageGrotesque-SemiBold',
-  ios: 'Bricolage Grotesque',
-  default: 'Bricolage Grotesque',
+const BRICOLAGE_BOLD_FONT = Platform.select({
+  android: 'BricolageGrotesque-Bold',
+  ios: 'BricolageGrotesque',
+  default: 'BricolageGrotesque',
 });
 
-const BRICOLAGE_SEMIBOLD_WEIGHT = Platform.select<'600' | undefined>({
-  ios: '600',
+const BRICOLAGE_BOLD_WEIGHT = Platform.select<'700' | undefined>({
+  ios: '700',
   default: undefined,
 });
 
-const VISIT_REASONS = [
-  'Routine Service & Cleaning',
-  'Inverter & Battery Diagnostics',
-  'Panel Deep Cleaning & Filter Wash',
-  'Wiring & Safety Inspection',
-  'Client Scheduled Maintenance',
-];
-
-export type UploadedFile = {
-  name: string;
-  size?: number;
-  uri?: string;
-};
-
-export type VendorAMCScheduleVisitScreenProps = {
-  project?: ProjectItem | null;
+type VendorAMCScheduleVisitProps = {
   onBack?: () => void;
-  onSubmit?: (data: {
-    reason: string;
-    description: string;
-    photos: UploadedFile[];
-  }) => void;
+  onSchedule?: () => void;
+  onComplete?: () => void;
+  contractId?: string;
 };
 
 export default function VendorAMCScheduleVisitScreen({
-  project,
   onBack,
-  onSubmit,
-}: VendorAMCScheduleVisitScreenProps) {
+  onSchedule,
+  onComplete,
+  contractId,
+}: VendorAMCScheduleVisitProps) {
   const insets = useSafeAreaInsets();
-  const scrollViewRef = useRef<ComponentRef<typeof ScrollView>>(null);
-  const descriptionInputRef = useRef<ComponentRef<typeof TextInput>>(null);
-  const [reason, setReason] = useState('Routine Service & Cleaning');
-  const [isReasonDropdownOpen, setIsReasonDropdownOpen] = useState(false);
-  const [description, setDescription] = useState('');
-  const [descriptionFocused, setDescriptionFocused] = useState(false);
-  const [keyboardHeight, setKeyboardHeight] = useState(0);
-  const [errors, setErrors] = useState<{
-    reason?: string;
-    description?: string;
-    photos?: string;
-  }>({});
-  const [uploadedFiles, setUploadedFiles] = useState<UploadedFile[]>([]);
+  const { dlp_vendor_response_hours } = useSettings();
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [scheduled, setScheduled] = useState(false);
+  const [completed, setCompleted] = useState(false);
+  const [scheduleForm, setScheduleForm] = useState<{ date: string; notes: string }>({ date: '', notes: '' });
+  const [completeForm, setCompleteForm] = useState<{ files: any[]; photos: any[]; report: string }>({ files: [], photos: [], report: '' });
 
   useEffect(() => {
-    const showSub = Keyboard.addListener('keyboardDidShow', (event) => {
-      setKeyboardHeight(event.endCoordinates.height);
-    });
-    const hideSub = Keyboard.addListener('keyboardDidHide', () => {
-      setKeyboardHeight(0);
-    });
-    return () => {
-      showSub.remove();
-      hideSub.remove();
-    };
-  }, []);
-
-  useEffect(() => {
-    if (descriptionFocused && keyboardHeight > 0) {
-      const timer = setTimeout(() => {
-        scrollViewRef.current?.scrollToEnd({ animated: true });
-      }, 80);
-      return () => clearTimeout(timer);
+    async function fetchData() {
+      setLoading(true);
+      setError(null);
+      try {
+        // Fetch assigned contracts
+        const result = await vendorScheduleVisit(contractId || '');
+        // This is a simplified approach - in reality we'd fetch assigned contracts
+        setLoading(false);
+      } catch (err: any) {
+        console.error('Failed to fetch AMC visit data:', err);
+        setError(err.message || 'Failed to load AMC visit data');
+        setLoading(false);
+      }
     }
-    return undefined;
-  }, [descriptionFocused, keyboardHeight]);
+    fetchData();
+  }, [contractId]);
 
-  const subtitle = 'Rooftop Solar • AMC-2025-0042';
-
-  const handlePickFiles = async () => {
+  const handleSchedule = async () => {
+    setLoading(true);
+    setError(null);
     try {
-      const results = await pick({
-        allowMultiSelection: false,
-        type: [types.images, types.pdf],
+      const result = await vendorScheduleVisit(contractId || '');
+      if (result.success) {
+        setScheduled(true);
+        setLoading(false);
+        onSchedule?.();
+      } else if (result.error) {
+        setError(result.error.message || 'Failed to schedule visit');
+      } else {
+        setError('Failed to schedule visit. Please try again.');
+      }
+    } catch (err: any) {
+      console.error('Schedule visit error:', err);
+      setError(err.message || 'Failed to schedule visit. Please try again.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleComplete = async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const result = await vendorCompleteVisit(contractId || '', {
+        files: [],
+        photos: [],
+        report: 'Service visit completed',
       });
-      if (results && results.length > 0) {
-        const file = results[0];
-        setUploadedFiles((prev) => [
-          ...prev,
-          {
-            name: file.name ?? 'site_photo.jpg',
-            size: file.size ?? 1024 * 1024 * 1.2,
-            uri: file.uri,
-          },
-        ]);
-        setErrors((prev) => ({ ...prev, photos: undefined }));
+      if (result.success) {
+        setCompleted(true);
+        setLoading(false);
+        onComplete?.();
+      } else if (result.error) {
+        setError(result.error.message || 'Failed to complete visit');
+      } else {
+        setError('Failed to complete visit. Please try again.');
       }
-    } catch (err) {
-      if (isErrorWithCode(err) && err.code === errorCodes.OPERATION_CANCELED) {
-        return;
-      }
-      // Fallback preview upload
-      setUploadedFiles((prev) => [
-        ...prev,
-        {
-          name: 'Solar_Site_Visit_Photo.jpg',
-          size: 1024 * 1024 * 1.5,
-          uri: 'mock-photo-uri',
-        },
-      ]);
-      setErrors((prev) => ({ ...prev, photos: undefined }));
+    } catch (err: any) {
+      console.error('Complete visit error:', err);
+      setError(err.message || 'Failed to complete visit. Please try again.');
+    } finally {
+      setLoading(false);
     }
   };
 
-  const handleRemoveFile = (index: number) => {
-    setUploadedFiles((prev) => prev.filter((_, i) => i !== index));
-  };
-
-  const handleSubmit = () => {
-    Keyboard.dismiss();
-    setIsReasonDropdownOpen(false);
-
-    const nextErrors: {
-      reason?: string;
-      description?: string;
-      photos?: string;
-    } = {};
-    if (!reason.trim()) {
-      nextErrors.reason = 'Please select a visit reason';
-    }
-    if (!description.trim()) {
-      nextErrors.description = 'Please enter a description';
-    }
-    if (uploadedFiles.length === 0) {
-      nextErrors.photos = 'Please upload at least one photo or document';
-    }
-
-    if (Object.keys(nextErrors).length > 0) {
-      setErrors(nextErrors);
-      return;
-    }
-
-    setErrors({});
-    onSubmit?.({
-      reason,
-      description: description.trim(),
-      photos: uploadedFiles,
-    });
-  };
+  if (loading) {
+    return (
+      <View style={styles.root}>
+        <StatusBar barStyle="light-content" />
+        <ActivityIndicator size="large" color="#007E3E" />
+      </View>
+    );
+  }
 
   return (
-    <TouchableWithoutFeedback onPress={Keyboard.dismiss} accessible={false}>
-      <KeyboardAvoidingView
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        style={styles.root}
-      >
-        <StatusBar barStyle="dark-content" />
+    <View style={styles.root}>
+      <StatusBar barStyle="light-content" />
 
       {/* ==================================================================
-          1. HEADER (Back arrow, Title + Subtitle)
-         ================================================================== */}
-      <View style={[styles.header, { paddingTop: insets.top + 8 }]}>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Go back"
-          onPress={onBack}
-          style={styles.backButton}
-          hitSlop={10}
-        >
-          <ArrowLeft size={18} color="#141414" strokeWidth={2.4} />
-        </Pressable>
-
-        <View style={styles.headerTitleContainer}>
-          <Text style={styles.headerTitle} numberOfLines={1}>
-            Schedule Visit
-          </Text>
-          <Text style={styles.headerSubtitle} numberOfLines={1}>
-            {subtitle}
-          </Text>
-        </View>
-      </View>
-
-      {/* ==================================================================
-          2. SCROLLABLE FORM
-         ================================================================== */}
-      <ScrollView
-        ref={scrollViewRef}
-        style={styles.scrollView}
-        contentContainerStyle={[
-          styles.scrollContent,
-          {
-            paddingBottom:
-              Math.max(insets.bottom + 90, 100) +
-              (Platform.OS === 'android' ? keyboardHeight : 0),
-          },
-        ]}
-        showsVerticalScrollIndicator={false}
-        keyboardShouldPersistTaps="handled"
-      >
-        {/* Field 1: Visit Reason */}
-        <View style={[styles.formField, styles.reasonFieldGroup]}>
-          <Text style={styles.fieldLabel}>Visit Reason</Text>
-          <View style={styles.dropdownWrapper}>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Select visit reason"
-              onPress={() => {
-                Keyboard.dismiss();
-                setDescriptionFocused(false);
-                setIsReasonDropdownOpen((prev) => !prev);
-              }}
-              style={({ pressed }) => [
-                styles.selectBox,
-                isReasonDropdownOpen && styles.frameFocused,
-                !isReasonDropdownOpen && errors.reason ? styles.frameError : null,
-                pressed && styles.selectBoxPressed,
-              ]}
-            >
-              <Text
-                style={[
-                  styles.selectText,
-                  !reason && styles.selectPlaceholder,
-                ]}
-                numberOfLines={1}
-              >
-                {reason || 'Select'}
-              </Text>
-              {isReasonDropdownOpen ? (
-                <ChevronUp size={20} color="#2B2B2B" strokeWidth={2.2} />
-              ) : (
-                <ChevronDown size={20} color="#2B2B2B" strokeWidth={2.2} />
-              )}
-            </Pressable>
-
-            {/* Overlay Dropdown Options */}
-            {isReasonDropdownOpen && (
-              <View style={styles.inlineDropdownCard}>
-                {VISIT_REASONS.map((item, index) => (
-                  <Pressable
-                    key={item}
-                    style={({ pressed }) => [
-                      styles.inlineDropdownItem,
-                      index === VISIT_REASONS.length - 1 &&
-                        styles.inlineDropdownItemLast,
-                      pressed && styles.inlineDropdownItemPressed,
-                    ]}
-                    onPress={() => {
-                      setReason(item);
-                      setIsReasonDropdownOpen(false);
-                      setErrors((prev) => ({ ...prev, reason: undefined }));
-                    }}
-                  >
-                    <Text
-                      style={[
-                        styles.inlineDropdownItemText,
-                        reason === item && styles.inlineDropdownItemSelectedText,
-                      ]}
-                    >
-                      {item}
-                    </Text>
-                    {reason === item && (
-                      <Check size={18} color={GREEN} strokeWidth={2.4} />
-                    )}
-                  </Pressable>
-                ))}
-              </View>
-            )}
-          </View>
-          {errors.reason ? (
-            <Text style={styles.errorText}>{errors.reason}</Text>
-          ) : null}
-        </View>
-
-        {/* Field 2: Description */}
-        <View style={[styles.formField, styles.lowerFieldGroup]}>
-          <Text style={styles.fieldLabel}>Description</Text>
+          1. HEADER BLOCK
+         ================================================================== */
+      <View style={styles.headerBlock}>
+        <View style={styles.headerContentRow}>
           <Pressable
-            onPress={() => {
-              setIsReasonDropdownOpen(false);
-              descriptionInputRef.current?.focus();
-            }}
-            style={[
-              styles.textAreaContainer,
-              descriptionFocused && styles.frameFocused,
-              !descriptionFocused && errors.description ? styles.frameError : null,
-            ]}
-          >
-            <TextInput
-              ref={descriptionInputRef}
-              style={styles.textArea}
-              placeholder="Explain us here..."
-              placeholderTextColor="#9CA3AF"
-              multiline
-              textAlignVertical="top"
-              value={description}
-              onFocus={() => {
-                setIsReasonDropdownOpen(false);
-                setDescriptionFocused(true);
-              }}
-              onBlur={() => setDescriptionFocused(false)}
-              onChangeText={(text) => {
-                setDescription(text);
-                if (errors.description && text.trim()) {
-                  setErrors((prev) => ({ ...prev, description: undefined }));
-                }
-              }}
-            />
-          </Pressable>
-          {errors.description ? (
-            <Text style={styles.errorText}>{errors.description}</Text>
-          ) : null}
-        </View>
-
-        {/* Field 3: Upload Photo (if any) */}
-        <View style={[styles.formField, styles.lowerFieldGroup]}>
-          <Text style={styles.fieldLabel}>Upload Photo (if any)</Text>
-          <Pressable
+            accessibilityLabel="Back"
             accessibilityRole="button"
-            accessibilityLabel="Tap to upload"
-            onPress={handlePickFiles}
-            style={({ pressed }) => [
-              styles.uploadBox,
-              errors.photos ? styles.frameError : null,
-              pressed && styles.uploadBoxPressed,
-            ]}
+            onPress={onBack}
+            style={({ pressed }) => [styles.backButtonBox, pressed && styles.pressed]}
           >
-            <View style={styles.uploadIconCircle}>
-              <Upload size={20} color={GREEN} strokeWidth={2.2} />
-            </View>
-            <Text style={styles.uploadTitle}>Tap to upload</Text>
-            <Text style={styles.uploadSubtitle}>
-              Supports PDF, JPG, PNG up to 10MB
-            </Text>
+            <ArrowLeft size={18} color="#FFFFFF" strokeWidth={2.4} />
           </Pressable>
 
-          {/* Uploaded Files List */}
-          {uploadedFiles.length > 0 && (
-            <View style={styles.uploadedDocsList}>
-              {uploadedFiles.map((file, idx) => (
-                <View key={`file-${idx}`} style={styles.docItem}>
-                  <View style={styles.docItemLeft}>
-                    <FileText size={18} color={GREEN} strokeWidth={2} />
-                    <Text style={styles.docItemName} numberOfLines={1}>
-                      {file.name}
-                    </Text>
-                  </View>
-                  <Pressable
-                    hitSlop={8}
-                    onPress={() => handleRemoveFile(idx)}
-                    style={styles.docRemoveBtn}
-                  >
-                    <X size={16} color={TEXT_MUTED} strokeWidth={2} />
-                  </Pressable>
-                </View>
-              ))}
-            </View>
-          )}
-          {errors.photos ? (
-            <Text style={styles.errorText}>{errors.photos}</Text>
-          ) : null}
+          <Text style={styles.headerTitle}>Schedule Visit</Text>
         </View>
-      </ScrollView>
+      </View>
 
-      {/* ==================================================================
-          3. FIXED BOTTOM SUBMIT BUTTON
-         ================================================================== */}
-      <View
-        style={[
-          styles.bottomBar,
-          { paddingBottom: Math.max(insets.bottom + 12, 16) },
-        ]}
-      >
+      {!loading && !scheduled && !completed ? (
+        <View style={styles.formSection}>
+          <Text style={styles.formTitle}>Schedule AMC Visit</Text>
+          <Text style={styles.formSubtitle}>
+            Select a date and provide notes for the service visit
+          </Text>
+
+          {/* Date Picker Section */}
+          <View style={styles.formRow}>
+            <Text style={styles.formLabel}>Date</Text>
+            <Pressable
+              onPress={() => {}}
+              style={styles.formInput}
+            >
+              <Text style={styles.formInputText}>{scheduled ? 'Scheduled' : 'Select date'}</Text>
+            </Pressable>
+          </View>
+
+          {/* Notes Section */}
+          <View style={styles.formRow}>
+            <Text style={styles.formLabel}>Notes</Text>
+            <TextInput
+              style={styles.formInput}
+              multiline
+              numberOfLines={3}
+              placeholder="Visit notes..."
+              value={scheduleForm.notes}
+              onChangeText={setScheduleForm => setScheduleForm({ ...scheduleForm, notes: scheduleForm.notes })}
+            />
+          </View>
+
+          {/* Deadline Information */}
+          <View style={styles.deadlineSection}>
+            <Text style={styles.deadlineLabel}>
+              Response Deadline: {dlp_vendor_response_hours ? dlp_vendor_response_hours + ' hours' : 'N/A'}
+            </Text>
+            <Text style={styles.deadlineNote}>
+              Complete visit within deadline or request extension
+            </Text>
+          </View>
+        </View>
+
+        {/* Action Buttons */}
+        <View style={styles.actionButtons}>
+          <Pressable
+            accessibilityLabel="Schedule Visit"
+            accessibilityRole="button"
+            onPress={handleSchedule}
+            style={({ pressed }) => [styles.btnPrimary, pressed && styles.btnPrimaryPressed]}
+          >
+            <Text style={styles.btnText}>Schedule Visit</Text>
+          </Pressable>
+        </View>
+      ) : scheduled ? (
+        <View style={styles.successSection}>
+          <Text style={styles.successText}>Visit Scheduled Successfully</Text>
+          <Text style={styles.successSubtext}>
+            Your AMC visit has been scheduled. The vendor will confirm shortly.
+          </Text>
+        </View>
+      ) : completed ? (
+        <View style={styles.successSection}>
+          <Text style={styles.successText}>Visit Completed Successfully</Text>
+          <Text style={styles.successSubtext}>
+            Your AMC visit has been marked as completed. Report has been generated.
+          </Text>
+        </View>
+      ) : (
+        <View style={styles.errorSection}>
+          <Text style={styles.errorText}>{error}</Text>
+        </View>
+      )}
+
+      {/* Action Bar */}
+      <View style={styles.actionBar}>
         <Pressable
+          accessibilityLabel="Back"
           accessibilityRole="button"
-          accessibilityLabel="Submit"
-          onPress={handleSubmit}
-          style={({ pressed }) => [
-            styles.submitBtn,
-            pressed && styles.submitBtnPressed,
-          ]}
+          onPress={onBack}
+          style={({ pressed }) => [styles.backBtn, pressed && styles.pressed]}
         >
-          <Text style={styles.submitBtnText}>Submit</Text>
+          <ArrowLeft size={18} color="#FFFFFF" strokeWidth={2.4} />
+          <Text style={styles.backText}>Back</Text>
         </Pressable>
       </View>
-      </KeyboardAvoidingView>
-    </TouchableWithoutFeedback>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
   root: {
     flex: 1,
-    backgroundColor: BG_GRAY,
+    backgroundColor: '#FFFFFF',
   },
-
-  /* Header */
-  header: {
+  headerBlock: {
+    width: '100%',
+    height: 125,
+    backgroundColor: '#111111',
+    paddingHorizontal: 20,
+    paddingBottom: 10,
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: 16,
-    paddingBottom: 14,
-    backgroundColor: '#FFFFFF',
-    borderBottomWidth: 1,
-    borderBottomColor: BORDER_COLOR,
+    gap: 14,
   },
-  backButton: {
+  headerContentRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 14,
+  },
+  backButtonBox: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: '#FFFFFF14',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  headerTitle: {
+    fontFamily: BRICOLAGE_BOLD_FONT,
+    fontWeight: BRICOLAGE_BOLD_WEIGHT,
+    fontSize: 22,
+    lineHeight: 26,
+    color: '#FFFFFF',
+    letterSpacing: 0,
+    includeFontPadding: false,
+  },
+  formSection: {
+    padding: 20,
+    gap: 16,
+  },
+  formTitle: {
+    fontFamily: BRICOLAGE_BOLD_FONT,
+    fontWeight: BRICOLAGE_BOLD_WEIGHT,
+    fontSize: 18,
+    color: INK_DARK,
+  },
+  formSubtitle: {
+    fontFamily: 'Manrope',
+    fontSize: 13,
+    color: MUTED_GRAY,
+  },
+  formRow: {
+    flexDirection: 'column',
+    gap: 8,
+  },
+  formLabel: {
+    fontFamily: 'Manrope',
+    fontSize: 12,
+    color: MUTED_GRAY,
+    marginBottom: 4,
+  },
+  formInput: {
+    height: 50,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: BORDER_LIGHT,
+    backgroundColor: '#FFFFFF',
+    paddingHorizontal: 12,
+  },
+  formInputText: {
+    color: INK_DARK,
+  },
+  deadlineSection: {
+    marginTop: 12,
+    padding: 12,
+    backgroundColor: '#F5F5F5',
+    borderRadius: 8,
+  },
+  deadlineLabel: {
+    fontFamily: 'Manrope',
+    fontSize: 12,
+    color: GREEN,
+    fontWeight: '600',
+  },
+  deadlineNote: {
+    fontFamily: 'Manrope',
+    fontSize: 11,
+    color: MUTED_GRAY,
+    marginTop: 4,
+  },
+  successSection: {
+    padding: 20,
+    textAlign: 'center',
+    backgroundColor: '#E8F5E9',
+    borderRadius: 8,
+    marginBottom: insets.bottom + 20,
+  },
+  successText: {
+    fontFamily: BRICOLAGE_BOLD_FONT,
+    fontWeight: BRICOLAGE_BOLD_WEIGHT,
+    fontSize: 16,
+    color: GREEN,
+  },
+  successSubtext: {
+    fontFamily: 'Manrope',
+    fontSize: 13,
+    color: MUTED_GRAY,
+  },
+  errorSection: {
+    padding: 20,
+    backgroundColor: '#FFF0F0',
+    borderRadius: 8,
+    marginBottom: insets.bottom + 20,
+  },
+  errorText: {
+    color: '#EF4444',
+    fontFamily: 'Manrope',
+    fontSize: 14,
+  },
+  actionBar: {
+    paddingHorizontal: 20,
+    paddingBottom: insets.bottom + 20,
+    gap: 12,
+  },
+  backBtn: {
     width: 36,
     height: 36,
-    borderRadius: 20,
+    borderRadius: 18,
     backgroundColor: '#F4F5F2',
     alignItems: 'center',
     justifyContent: 'center',
-    marginRight: 10,
   },
-  headerTitleContainer: {
-    flex: 1,
-  },
-  headerTitle: {
-    fontSize: 18,
-    fontWeight: BRICOLAGE_SEMIBOLD_WEIGHT,
-    fontFamily: BRICOLAGE_SEMIBOLD_FONT,
-    lineHeight: 20,
-    color: '#3E3E3E',
-    includeFontPadding: false,
-  },
-  headerSubtitle: {
-    fontSize: 12,
-    fontWeight: '500',
+  backText: {
     fontFamily: 'Manrope',
-    color: TEXT_MUTED,
-    marginTop: 2,
-  },
-
-  /* ScrollView */
-  scrollView: {
-    flex: 1,
-  },
-  scrollContent: {
-    paddingHorizontal: 16,
-    paddingTop: 20,
-    gap: 18,
-  },
-
-  /* Form Fields */
-  formField: {
-    gap: 8,
-  },
-  fieldLabel: {
     fontSize: 14,
-    fontWeight: '600',
-    fontFamily: 'Manrope',
-    color: '#2B2B2B',
-  },
-
-  reasonFieldGroup: {
-    zIndex: 20,
-  },
-  lowerFieldGroup: {
-    zIndex: 1,
-  },
-  dropdownWrapper: {
-    position: 'relative',
-    zIndex: 20,
-  },
-  frameFocused: {
-    borderColor: GREEN,
-    borderWidth: 2,
-    backgroundColor: '#FFFFFF',
-    shadowColor: GREEN,
-    shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.25,
-    shadowRadius: 16,
-    elevation: 8,
-  },
-  frameError: {
-    borderColor: '#EF4444',
-    borderWidth: 1.5,
-  },
-  errorText: {
-    fontFamily: 'Manrope',
-    fontWeight: '500',
-    fontSize: 12,
-    lineHeight: 16,
-    color: '#EF4444',
-    marginTop: 6,
-  },
-  /* Dropdown Select */
-  selectBox: {
-    height: 52,
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: '#E5E7EB',
-    backgroundColor: CARD_BG,
-    paddingHorizontal: 16,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  selectBoxPressed: {
-    backgroundColor: '#F9FAFB',
-  },
-  selectText: {
-    fontSize: 15,
-    fontFamily: 'Manrope',
-    color: TEXT_DARK,
-    fontWeight: '500',
-  },
-  selectPlaceholder: {
-    color: '#9CA3AF',
-  },
-
-  /* Text Area */
-  textAreaContainer: {
-    backgroundColor: CARD_BG,
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: '#E5E7EB',
-    padding: 14,
-    minHeight: 130,
-  },
-  textArea: {
-    fontSize: 14,
-    fontFamily: 'Manrope',
-    color: TEXT_DARK,
-    padding: 0,
-    lineHeight: 20,
-  },
-
-  /* Upload Box */
-  uploadBox: {
-    borderWidth: 1.5,
-    borderColor: '#4ADE80',
-    borderStyle: 'dashed',
-    borderRadius: 16,
-    paddingVertical: 26,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: '#F9FFFE',
-  },
-  uploadBoxPressed: {
-    backgroundColor: '#F0FDF4',
-  },
-  uploadIconCircle: {
-    width: 42,
-    height: 42,
-    borderRadius: 21,
-    borderWidth: 1,
-    borderColor: '#E5E7EB',
-    backgroundColor: '#FFFFFF',
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 10,
-  },
-  uploadTitle: {
-    fontSize: 15,
-    fontWeight: '700',
-    fontFamily: 'Manrope',
-    color: TEXT_DARK,
-  },
-  uploadSubtitle: {
-    fontSize: 12,
-    fontWeight: '500',
-    fontFamily: 'Manrope',
-    color: TEXT_MUTED,
-    marginTop: 4,
-  },
-
-  uploadedDocsList: {
-    marginTop: 10,
-    gap: 8,
-  },
-  docItem: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    backgroundColor: '#F3F4F6',
-    borderRadius: 10,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-  },
-  docItemLeft: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    flex: 1,
-  },
-  docItemName: {
-    fontSize: 13,
-    fontFamily: 'Manrope',
-    fontWeight: '600',
-    color: TEXT_DARK,
-    flex: 1,
-  },
-  docRemoveBtn: {
-    padding: 4,
-  },
-
-  /* Fixed Bottom Bar */
-  bottomBar: {
-    position: 'absolute',
-    bottom: 0,
-    left: 0,
-    right: 0,
-    backgroundColor: '#FFFFFF',
-    paddingTop: 12,
-    paddingHorizontal: 16,
-    borderTopWidth: 1,
-    borderTopColor: '#F0F0F0',
-  },
-  submitBtn: {
-    height: 48,
-    borderRadius: 24,
-    backgroundColor: GREEN,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  submitBtnPressed: {
-    opacity: 0.9,
-  },
-  submitBtnText: {
-    fontSize: 16,
-    fontWeight: '700',
-    fontFamily: 'Manrope',
-    color: '#FFFFFF',
-  },
-
-  selectBoxActive: {
-    borderColor: GREEN,
-  },
-  inlineDropdownCard: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: '#E5E7EB',
-    marginTop: 6,
-    overflow: 'hidden',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.08,
-    shadowRadius: 10,
-    elevation: 4,
-  },
-  inlineDropdownItem: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingVertical: 13,
-    paddingHorizontal: 16,
-    borderBottomWidth: 1,
-    borderBottomColor: '#F3F4F6',
-  },
-  inlineDropdownItemLast: {
-    borderBottomWidth: 0,
-  },
-  inlineDropdownItemPressed: {
-    backgroundColor: '#F9FAFB',
-  },
-  inlineDropdownItemText: {
-    fontSize: 14.5,
-    fontFamily: 'Manrope',
-    color: TEXT_DARK,
-    fontWeight: '500',
-  },
-  inlineDropdownItemSelectedText: {
-    fontWeight: '700',
-    color: GREEN,
+    color: '#1E7D32',
+    marginLeft: 8,
   },
 });

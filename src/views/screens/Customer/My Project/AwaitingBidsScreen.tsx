@@ -1,6 +1,5 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
-  Image,
   Platform,
   Pressable,
   ScrollView,
@@ -14,7 +13,6 @@ import {
   BatteryCharging,
   Briefcase,
   Home,
-  MessageSquare,
   Plus,
   Search,
   X,
@@ -22,6 +20,14 @@ import {
   User,
 } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import {
+  getMyRequirements,
+  RequirementSummary,
+} from '../../../../api/requirements';
+import { usePaged } from '../../../../hooks/usePaged';
+import { getStatusStyle } from '../../../../utils/statusMap';
+import PagedList from '../../../components/common/PagedList';
+import ChatTabIcon from '../../../components/common/ChatTabIcon';
 import OngoingScreen from './ongoingScreen';
 import CompletedScreen from './completedScreen';
 
@@ -56,88 +62,6 @@ const MANROPE_MEDIUM_WEIGHT = Platform.select<'500' | undefined>({
   default: undefined,
 });
 
-interface AwaitingBidItem {
-  id: string;
-  title: string;
-  capacity: string;
-  type: string;
-  city: string;
-  bids: number;
-  extraBidders: number;
-  amount: string;
-  icon: 'battery' | 'panel';
-}
-
-const AWAITING_DATA: AwaitingBidItem[] = [
-  {
-    id: '1',
-    title: 'Solar Roof -5kW',
-    capacity: '5 kW',
-    type: 'Residential',
-    city: 'Chandigarh',
-    bids: 4,
-    extraBidders: 2,
-    amount: '₹12,48,000',
-    icon: 'battery',
-  },
-  {
-    id: '2',
-    title: 'Solar Wind Turbine -10kW',
-    capacity: '10 kW',
-    type: 'Commercial',
-    city: 'Pune',
-    bids: 5,
-    extraBidders: 3,
-    amount: '₹25,00,000',
-    icon: 'panel',
-  },
-  {
-    id: '3',
-    title: 'Solar Power Station -50kW',
-    capacity: '50 kW',
-    type: 'Industrial',
-    city: 'Kolkata',
-    bids: 2,
-    extraBidders: 0,
-    amount: '₹30,00,000',
-    icon: 'panel',
-  },
-  {
-    id: '4',
-    title: 'Solar Biomass Generator -20kW',
-    capacity: '20 kW',
-    type: 'Rural',
-    city: 'Jaipur',
-    bids: 3,
-    extraBidders: 1,
-    amount: '₹18,50,000',
-    icon: 'battery',
-  },
-];
-
-const AVATAR_IMAGES = [
-  'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=100&q=80',
-  'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=100&q=80',
-  'https://images.unsplash.com/photo-1500648767791-00dcc994a43e?w=100&q=80',
-];
-
-function BidderAvatars({ extra }: { extra: number }) {
-  return (
-    <View style={styles.avatarRow}>
-      {AVATAR_IMAGES.map((uri, index) => (
-        <Image
-          key={uri}
-          source={{ uri }}
-          style={[styles.avatar, index > 0 && styles.avatarStack]}
-        />
-      ))}
-      <View style={[styles.avatarBadge, styles.avatarStack]}>
-        <Text style={styles.avatarBadgeText}>+{extra}</Text>
-      </View>
-    </View>
-  );
-}
-
 type AwaitingBidsScreenProps = {
   onNavigateHome?: () => void;
   onPostRequirement?: () => void;
@@ -148,7 +72,7 @@ type AwaitingBidsScreenProps = {
   onOpenCancelled?: () => void;
   onOpenChats?: () => void;
   onOpenProfile?: () => void;
-  onCardPress?: (project: AwaitingBidItem) => void;
+  onCardPress?: (project: RequirementSummary) => void;
 };
 
 export default function AwaitingBidsScreen({
@@ -166,13 +90,45 @@ export default function AwaitingBidsScreen({
   const insets = useSafeAreaInsets();
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState('');
+  const [debouncedQuery, setDebouncedQuery] = useState('');
+
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedQuery(query.trim()), 300);
+    return () => clearTimeout(timer);
+  }, [query]);
+
+  const {
+    items,
+    loading,
+    refreshing,
+    loadingMore,
+    hasMore,
+    error,
+    refresh,
+    loadMore,
+  } = usePaged<RequirementSummary>(
+    (page, limit, signal) =>
+      getMyRequirements(
+        {
+          status: 'open_for_bidding',
+          page,
+          limit,
+          search: debouncedQuery || undefined,
+        },
+        signal,
+      ),
+    { deps: [debouncedQuery] },
+  );
 
   const normalizedQuery = query.trim().toLowerCase();
   const visibleProjects = normalizedQuery
-    ? AWAITING_DATA.filter(item =>
-        JSON.stringify(item).toLowerCase().includes(normalizedQuery),
+    ? items.filter(item =>
+        [item.title, item.propertyType, item.city, item.state, item.code]
+          .join(' ')
+          .toLowerCase()
+          .includes(normalizedQuery),
       )
-    : AWAITING_DATA;
+    : items;
   const filterScrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const [viewingOngoing, setViewingOngoing] = useState(false);
   const [viewingCompleted, setViewingCompleted] = useState(false);
@@ -261,146 +217,176 @@ export default function AwaitingBidsScreen({
 
       </View>
 
-      <ScrollView
+      <PagedList
+        data={visibleProjects}
+        keyExtractor={item => item.id}
+        loading={loading}
+        refreshing={refreshing}
+        loadingMore={loadingMore}
+        hasMore={hasMore}
+        error={error}
+        onRefresh={refresh}
+        onRetry={refresh}
+        onLoadMore={loadMore}
+        emptyText={
+          normalizedQuery
+            ? `No open requirements found for "${query.trim()}"`
+            : 'No requirements currently open for bidding.'
+        }
         style={styles.scroll}
         contentContainerStyle={[
           styles.scrollContent,
           { paddingBottom: insets.bottom + 90 },
         ]}
         showsVerticalScrollIndicator={false}
-      >
-        {/* Horizontal Filter Tabs */}
-        <ScrollView
-          ref={filterScrollRef}
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.filterScroll}
-          style={styles.filterWrap}
-        >
-          <Pressable
-            accessibilityRole="button"
-            onPress={onOpenRequests}
-            style={({ pressed }) => [styles.filterPill, pressed && styles.pressed]}
+        ListHeaderComponent={
+          <ScrollView
+            ref={filterScrollRef}
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.filterScroll}
+            style={styles.filterWrap}
           >
-            <Text style={styles.filterText}>Requests(5)</Text>
-          </Pressable>
-
-          <Pressable
-            accessibilityRole="button"
-            onPress={onOpenPending}
-            style={({ pressed }) => [styles.filterPill, pressed && styles.pressed]}
-          >
-            <Text style={styles.filterText}>Pending (4)</Text>
-          </Pressable>
-
-          <Pressable
-            accessibilityRole="button"
-            accessibilityState={{ selected: true }}
-            onLayout={(e) => {
-              const x = e.nativeEvent.layout.x;
-              filterScrollRef.current?.scrollTo({
-                x: Math.max(0, x - 16),
-                animated: false,
-              });
-            }}
-            style={[styles.filterPill, styles.filterPillSelected]}
-          >
-            <Text style={[styles.filterText, styles.filterTextSelected]}>
-              Awaiting Bids (4)
-            </Text>
-          </Pressable>
-
-          <Pressable
-            accessibilityRole="button"
-            onPress={() => {
-              if (onOpenOngoing) {
-                onOpenOngoing();
-              } else {
-                setViewingOngoing(true);
-              }
-            }}
-            style={({ pressed }) => [styles.filterPill, pressed && styles.pressed]}
-          >
-            <Text style={styles.filterText}>Ongoing(5)</Text>
-          </Pressable>
-
-          {/* Completed(5) */}
-          <Pressable
-            accessibilityRole="button"
-            onPress={() => {
-              if (onOpenCompleted) {
-                onOpenCompleted();
-              } else {
-                setViewingCompleted(true);
-              }
-            }}
-            style={({ pressed }) => [styles.filterPill, pressed && styles.pressed]}
-          >
-            <Text style={styles.filterText}>Completed(5)</Text>
-          </Pressable>
-
-          {/* Cancelled(5) */}
-          <Pressable
-            accessibilityRole="button"
-            onPress={onOpenCancelled}
-            style={({ pressed }) => [styles.filterPill, pressed && styles.pressed]}
-          >
-            <Text style={styles.filterText}>Cancelled(5)</Text>
-          </Pressable>
-        </ScrollView>
-
-        {/* Project Cards List */}
-        <View style={styles.cardsList}>
-          {visibleProjects.length === 0 ? (
-            <Text style={styles.emptyText}>
-              No projects found for “{query.trim()}”
-            </Text>
-          ) : null}
-          {visibleProjects.map((item) => (
             <Pressable
-              key={item.id}
               accessibilityRole="button"
-              onPress={() => onCardPress?.(item)}
-              style={({ pressed }) => [styles.card, pressed && styles.pressed]}
+              onPress={onOpenRequests}
+              style={({ pressed }) => [styles.filterPill, pressed && styles.pressed]}
             >
-              <View style={styles.cardAccent} />
+              <Text style={styles.filterText}>Requests</Text>
+            </Pressable>
 
-              <View style={styles.cardBody}>
-                <View style={styles.cardTop}>
-                  <View style={styles.iconBox}>
-                    {item.icon === 'panel' ? (
-                      <SolarPanel size={22} color="#153B73" strokeWidth={2} />
-                    ) : (
-                      <BatteryCharging size={22} color="#153B73" strokeWidth={2} />
-                    )}
+            <Pressable
+              accessibilityRole="button"
+              onPress={onOpenPending}
+              style={({ pressed }) => [styles.filterPill, pressed && styles.pressed]}
+            >
+              <Text style={styles.filterText}>Pending</Text>
+            </Pressable>
+
+            <Pressable
+              accessibilityRole="button"
+              accessibilityState={{ selected: true }}
+              onLayout={(e) => {
+                const x = e.nativeEvent.layout.x;
+                filterScrollRef.current?.scrollTo({
+                  x: Math.max(0, x - 16),
+                  animated: false,
+                });
+              }}
+              style={[styles.filterPill, styles.filterPillSelected]}
+            >
+              <Text style={[styles.filterText, styles.filterTextSelected]}>
+                Awaiting Bids ({visibleProjects.length})
+              </Text>
+            </Pressable>
+
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => {
+                if (onOpenOngoing) {
+                  onOpenOngoing();
+                } else {
+                  setViewingOngoing(true);
+                }
+              }}
+              style={({ pressed }) => [styles.filterPill, pressed && styles.pressed]}
+            >
+              <Text style={styles.filterText}>Ongoing</Text>
+            </Pressable>
+
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => {
+                if (onOpenCompleted) {
+                  onOpenCompleted();
+                } else {
+                  setViewingCompleted(true);
+                }
+              }}
+              style={({ pressed }) => [styles.filterPill, pressed && styles.pressed]}
+            >
+              <Text style={styles.filterText}>Completed</Text>
+            </Pressable>
+
+            <Pressable
+              accessibilityRole="button"
+              onPress={onOpenCancelled}
+              style={({ pressed }) => [styles.filterPill, pressed && styles.pressed]}
+            >
+              <Text style={styles.filterText}>Cancelled</Text>
+            </Pressable>
+          </ScrollView>
+        }
+        renderItem={({ item }) => {
+          const isBattery = item.solutionTypes.some(s =>
+            s.includes('battery'),
+          );
+          const propertyLabel =
+            item.propertyType.charAt(0).toUpperCase() + item.propertyType.slice(1);
+          const capacityLabel = item.capacityKw
+            ? `${item.capacityKw} kW`
+            : item.suggestedCapacityKw
+              ? `${item.suggestedCapacityKw} kW`
+              : 'Capacity TBD';
+          const badge = getStatusStyle(item.status);
+          return (
+            <View style={styles.cardWrap}>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => onCardPress?.(item)}
+                style={({ pressed }) => [styles.card, pressed && styles.pressed]}
+              >
+                <View style={styles.cardAccent} />
+
+                <View style={styles.cardBody}>
+                  <View style={styles.cardTop}>
+                    <View style={styles.iconBox}>
+                      {isBattery ? (
+                        <BatteryCharging size={22} color="#153B73" strokeWidth={2} />
+                      ) : (
+                        <SolarPanel size={22} color="#153B73" strokeWidth={2} />
+                      )}
+                    </View>
+
+                    <View style={styles.projectInfo}>
+                      <Text style={styles.projectTitle}>{item.title}</Text>
+                      <View style={styles.subtitleRow}>
+                        <Text style={styles.projectSubtitle}>{capacityLabel}</Text>
+                        <View style={styles.ellipseDot} />
+                        <Text style={styles.projectSubtitle}>{propertyLabel}</Text>
+                        {item.city ? (
+                          <>
+                            <View style={styles.ellipseDot} />
+                            <Text style={styles.projectSubtitle}>{item.city}</Text>
+                          </>
+                        ) : null}
+                      </View>
+                    </View>
                   </View>
 
-                  <View style={styles.projectInfo}>
-                    <Text style={styles.projectTitle}>{item.title}</Text>
-                    <View style={styles.subtitleRow}>
-                      <Text style={styles.projectSubtitle}>{item.capacity}</Text>
-                      <View style={styles.ellipseDot} />
-                      <Text style={styles.projectSubtitle}>{item.type}</Text>
-                      <View style={styles.ellipseDot} />
-                      <Text style={styles.projectSubtitle}>{item.city}</Text>
+                  <View style={styles.cardDivider} />
+
+                  <View style={styles.cardBottom}>
+                    <Text style={styles.bidsText}>
+                      {item.bidsCount} bid{item.bidsCount === 1 ? '' : 's'} received · {item.code}
+                    </Text>
+                    <View
+                      style={[
+                        styles.statusBadge,
+                        { backgroundColor: badge.backgroundColor },
+                      ]}
+                    >
+                      <Text style={[styles.statusBadgeText, { color: badge.color }]}>
+                        {badge.label}
+                      </Text>
                     </View>
                   </View>
                 </View>
-
-                <View style={styles.cardDivider} />
-
-                <View style={styles.cardBottom}>
-                  <View style={styles.biddersWrap}>
-                    <BidderAvatars extra={item.extraBidders} />
-                    <Text style={styles.bidsText}>{item.bids} bids received</Text>
-                  </View>
-                  <Text style={styles.amountText}>{item.amount}</Text>
-                </View>
-              </View>
-            </Pressable>
-          ))}
-        </View>
-      </ScrollView>
+              </Pressable>
+            </View>
+          );
+        }}
+      />
 
       {/* Floating Bottom Navigation Bar */}
       <View style={[styles.tabBar, { bottom: 12 + insets.bottom }]}>
@@ -438,7 +424,7 @@ export default function AwaitingBidsScreen({
           onPress={onOpenChats}
           style={({ pressed }) => [styles.tabItem, pressed && styles.pressed]}
         >
-          <MessageSquare size={20} color="#8F9188" strokeWidth={1.9} />
+          <ChatTabIcon color="#8F9188" size={20} strokeWidth={1.9} />
         </Pressable>
 
         <Pressable
@@ -591,6 +577,20 @@ const styles = StyleSheet.create({
   },
 
   /* Cards */
+  cardWrap: {
+    paddingHorizontal: 16,
+    marginBottom: 14,
+  },
+  statusBadge: {
+    borderRadius: 100,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+  },
+  statusBadgeText: {
+    fontFamily: 'Manrope',
+    fontWeight: '600',
+    fontSize: 11,
+  },
   cardsList: {
     paddingHorizontal: 16,
     gap: 14,

@@ -4,6 +4,7 @@
  */
 
 import { getApiUrl } from './env';
+import { ApiError, defaultCodeForStatus, defaultMessageForStatus } from './errors';
 import { TOKEN_KEYS, tokenStore } from './tokenStore';
 
 export type ProtectedFileFolder =
@@ -81,6 +82,38 @@ export async function shareLocalFile(localUri: string): Promise<void> {
   );
 }
 
+function createDownloadHttpError(status: number): ApiError {
+  return new ApiError({
+    status,
+    code: defaultCodeForStatus(status),
+    message:
+      status === 403
+        ? 'Not found / no access'
+        : defaultMessageForStatus(status),
+  });
+}
+
+function resolveDownloadUrl(
+  folderOrUrl: ProtectedFileFolder | string,
+  filename?: string,
+): string {
+  if (
+    folderOrUrl.startsWith('http://') ||
+    folderOrUrl.startsWith('https://')
+  ) {
+    return folderOrUrl;
+  }
+  if (folderOrUrl.startsWith('/')) {
+    const base = getApiUrl().replace(/\/+$/, '');
+    if (folderOrUrl.startsWith('/api/v1/')) {
+      const origin = base.replace(/\/api\/v1$/, '');
+      return `${origin}${folderOrUrl}`;
+    }
+    return `${base}${folderOrUrl}`;
+  }
+  return fileUrl(folderOrUrl, filename ?? 'download');
+}
+
 /**
  * Downloads a protected file using Authorization headers (never token in URL)
  * and optionally opens the native share sheet.
@@ -90,10 +123,7 @@ export async function downloadFile(
   filename?: string,
   options: DownloadFileOptions = {},
 ): Promise<DownloadResult> {
-  const targetUrl =
-    folderOrUrl.startsWith('http://') || folderOrUrl.startsWith('https://')
-      ? folderOrUrl
-      : fileUrl(folderOrUrl, filename ?? 'download');
+  const targetUrl = resolveDownloadUrl(folderOrUrl, filename);
 
   const safeName = (
     options.filename ||
@@ -112,7 +142,7 @@ export async function downloadFile(
       const dest = `${FileSystem.cacheDirectory ?? ''}${safeName}`;
       const res = await FileSystem.downloadAsync(targetUrl, dest, { headers });
       if (res.status >= 400) {
-        throw new Error(`Download failed with status ${res.status}`);
+        throw createDownloadHttpError(res.status);
       }
       if (options.share) {
         await shareLocalFile(res.uri);
@@ -120,7 +150,7 @@ export async function downloadFile(
       return { uri: res.uri, status: res.status };
     }
   } catch (err) {
-    if (err instanceof Error && err.message.startsWith('Download failed')) {
+    if (err instanceof ApiError) {
       throw err;
     }
   }
@@ -139,7 +169,7 @@ export async function downloadFile(
       });
       const res = await job.promise;
       if (res.statusCode >= 400) {
-        throw new Error(`Download failed with status ${res.statusCode}`);
+        throw createDownloadHttpError(res.statusCode);
       }
       const localUri = dest.startsWith('file://') ? dest : `file://${dest}`;
       if (options.share) {
@@ -148,7 +178,7 @@ export async function downloadFile(
       return { uri: localUri, status: res.statusCode };
     }
   } catch (err) {
-    if (err instanceof Error && err.message.startsWith('Download failed')) {
+    if (err instanceof ApiError) {
       throw err;
     }
   }

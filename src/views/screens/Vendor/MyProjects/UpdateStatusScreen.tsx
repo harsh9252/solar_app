@@ -1,5 +1,6 @@
 import React, { ComponentRef, useEffect, useRef, useState } from 'react';
 import {
+  ActivityIndicator,
   Animated,
   Keyboard,
   KeyboardAvoidingView,
@@ -16,13 +17,8 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
-  errorCodes,
-  isErrorWithCode,
-  pick,
-  types,
-} from '@react-native-documents/picker';
-import {
   ArrowLeft,
+  Camera,
   MoreHorizontal,
   SunMedium,
   Upload,
@@ -35,6 +31,23 @@ import {
   Check,
   Wallet,
 } from 'lucide-react-native';
+import {
+  getProjectErrorMessage,
+  mapProjectFieldErrors,
+  MilestoneStatus,
+  ProjectDetail,
+  ProjectMilestone,
+  updateMilestone,
+} from '../../../../api/projects';
+import {
+  pickCamera,
+  pickDocument,
+  PickedFile,
+  pickImage,
+} from '../../../../api/upload';
+import { useMutation } from '../../../../hooks/useMutation';
+import { formatINR } from '../../../../utils/format';
+import StatusBanner from '../../../components/common/StatusBanner';
 import { ProjectItem } from './Ongoing';
 
 const GREEN = '#007E3E';
@@ -70,11 +83,14 @@ const BORDER_COLOR = '#EAEAEA';
 export type UploadedDoc = {
   name: string;
   size?: number;
-  uri?: string;
+  uri: string;
+  type: string;
 };
 
 export type UpdateStatusScreenProps = {
   project?: ProjectItem | null;
+  projectCode?: string;
+  milestone?: ProjectMilestone | null;
   initialStep?: 'upload' | 'paymentMode' | 'receipts' | 'allThreeCompleted';
   isMilestoneCompleted?: boolean;
   isAllThreeCompleted?: boolean;
@@ -82,6 +98,7 @@ export type UpdateStatusScreenProps = {
   onMarkAsCompleted?: (details?: {
     paymentType: 'full' | 'partial';
     remainingBalance: string;
+    updatedProject?: ProjectDetail;
   }) => void;
   onContinue?: () => void;
   onNeedHelp?: () => void;
@@ -155,6 +172,8 @@ function ReceiptPreview() {
 
 export default function UpdateStatusScreen({
   project,
+  projectCode,
+  milestone,
   initialStep = 'upload',
   isMilestoneCompleted = false,
   isAllThreeCompleted = false,
@@ -165,15 +184,62 @@ export default function UpdateStatusScreen({
   onCheckRevenue,
 }: UpdateStatusScreenProps) {
   const insets = useSafeAreaInsets();
+  const resolvedCode = projectCode || project?.code || project?.id || '';
+  const resolvedMilestoneId = milestone?.id || 'm-1';
+
   const [currentStep, setCurrentStep] = useState<'upload' | 'paymentMode' | 'receipts' | 'allThreeCompleted'>(initialStep);
+  const [targetStatus, setTargetStatus] = useState<MilestoneStatus>('completed');
   const [paymentType, setPaymentType] = useState<'full' | 'partial'>('partial');
   const [amount, setAmount] = useState('');
   const [amountFocused, setAmountFocused] = useState(false);
   const [errors, setErrors] = useState<{ amount?: string; doc?: string }>({});
-  const [uploadedDoc, setUploadedDoc] = useState<UploadedDoc | null>(null);
+  const [apiError, setApiError] = useState<string | null>(null);
+  const [uploadedDocs, setUploadedDocs] = useState<UploadedDoc[]>([]);
+  const [uploadedPhotos, setUploadedPhotos] = useState<PickedFile[]>([]);
   const [menuVisible, setMenuVisible] = useState(false);
   const amountInputRef = useRef<ComponentRef<typeof TextInput>>(null);
   const [androidKeyboardHeight, setAndroidKeyboardHeight] = useState(0);
+
+  const milestoneMutation = useMutation(
+    async (vars: {
+      status: MilestoneStatus;
+      paymentType: 'full' | 'partial';
+      receivedAmount?: string;
+      photos: PickedFile[];
+      files: PickedFile[];
+    }) => {
+      return updateMilestone(resolvedCode, resolvedMilestoneId, vars);
+    },
+    {
+      onSuccess: updated => {
+        setApiError(null);
+        onMarkAsCompleted?.({
+          paymentType,
+          remainingBalance:
+            paymentType === 'partial' && remainingBalanceNum > 0
+              ? remainingBalanceStr
+              : '',
+          updatedProject: updated,
+        });
+      },
+      onError: err => {
+        const mapped = mapProjectFieldErrors(err);
+        if (mapped.receivedAmount || mapped.amount) {
+          setErrors(prev => ({
+            ...prev,
+            amount: mapped.receivedAmount || mapped.amount,
+          }));
+        }
+        if (mapped.files || mapped.photos) {
+          setErrors(prev => ({
+            ...prev,
+            doc: mapped.files || mapped.photos,
+          }));
+        }
+        setApiError(getProjectErrorMessage(err));
+      },
+    },
+  );
 
   useEffect(() => {
     if (Platform.OS !== 'android') return;
@@ -194,29 +260,38 @@ export default function UpdateStatusScreen({
     if (initialStep === 'upload') {
       setPaymentType('partial');
       setAmount('');
-      setUploadedDoc(null);
+      setUploadedDocs([]);
+      setUploadedPhotos([]);
       setErrors({});
+      setApiError(null);
     }
   }, [initialStep]);
 
-  const title = project?.title || 'Solar Array - 10 kW';
-  const subtitle = project?.subtitle || '5 kW • Residential • Chandigarh';
-  const headerSubtitle = 'Rooftop Solar • ID: ZBE-99201';
+  const title = project?.title || 'Solar Project';
+  const subtitle = project?.subtitle || resolvedCode;
+  const headerSubtitle = resolvedCode
+    ? `${milestone?.title || 'Milestone'} • ID: ${resolvedCode}`
+    : milestone?.title || 'Milestone Update';
 
-  const advanceTotal = 135000;
+  const milestoneTotalNum =
+    typeof milestone?.amount === 'number' && milestone.amount > 0
+      ? milestone.amount
+      : typeof milestone?.amount === 'string' && Number(milestone.amount) > 0
+        ? Number(milestone.amount)
+        : 0;
 
   const getRemainingBalanceNum = () => {
-    if (paymentType === 'full') return 0;
+    if (paymentType === 'full' || milestoneTotalNum <= 0) return 0;
     if (!amount.trim()) return 0;
     const num = parseInt(amount.replace(/[^0-9]/g, ''), 10);
-    if (!isNaN(num) && num > 0 && num < advanceTotal) {
-      return advanceTotal - num;
+    if (!isNaN(num) && num > 0 && num < milestoneTotalNum) {
+      return milestoneTotalNum - num;
     }
     return 0;
   };
 
   const remainingBalanceNum = getRemainingBalanceNum();
-  const remainingBalanceStr = `₹${remainingBalanceNum.toLocaleString('en-IN')}`;
+  const remainingBalanceStr = formatINR(remainingBalanceNum);
 
   const handleBack = () => {
     if (currentStep === 'allThreeCompleted') {
@@ -270,58 +345,138 @@ export default function UpdateStatusScreen({
     }),
   ).current;
 
-  const handleMarkAsCompleted = () => {
+  const handleMarkAsCompleted = async () => {
+    if (milestoneMutation.loading) return;
+    setApiError(null);
     if (currentStep === 'upload') {
       const nextErrors: { amount?: string; doc?: string } = {};
       const numericAmount = parseInt(amount.replace(/[^0-9]/g, ''), 10);
-      if (paymentType !== 'full' && (!amount.trim() || isNaN(numericAmount) || numericAmount <= 0)) {
-        nextErrors.amount = 'Please enter received amount';
-      } else if (numericAmount > 135000) {
-        nextErrors.amount = 'Amount cannot exceed decided milestone amount (₹1,35,000)';
+      if (
+        paymentType !== 'full' &&
+        amount.trim() &&
+        (isNaN(numericAmount) || numericAmount <= 0)
+      ) {
+        nextErrors.amount = 'Please enter a valid received amount';
+      } else if (
+        milestoneTotalNum > 0 &&
+        !isNaN(numericAmount) &&
+        numericAmount > milestoneTotalNum
+      ) {
+        nextErrors.amount = `Amount cannot exceed milestone amount (${formatINR(milestoneTotalNum)})`;
       }
-      if (!uploadedDoc) {
-        nextErrors.doc = 'Please upload payment document';
+      if (uploadedDocs.length === 0 && uploadedPhotos.length === 0) {
+        nextErrors.doc = 'Please upload proof photo or document';
       }
       if (nextErrors.amount || nextErrors.doc) {
         setErrors(nextErrors);
         return;
       }
       setErrors({});
+      if (resolvedCode && resolvedMilestoneId) {
+        const filesPayload: PickedFile[] = uploadedDocs.map(d => ({
+          uri: d.uri,
+          name: d.name,
+          type: d.type,
+          size: d.size,
+        }));
+        await milestoneMutation.mutate({
+          status: targetStatus,
+          paymentType,
+          receivedAmount: amount.trim() || undefined,
+          photos: uploadedPhotos,
+          files: filesPayload,
+        });
+        return;
+      }
       setCurrentStep('receipts');
     } else {
+      if (resolvedCode && resolvedMilestoneId) {
+        const filesPayload: PickedFile[] = uploadedDocs.map(d => ({
+          uri: d.uri,
+          name: d.name,
+          type: d.type,
+          size: d.size,
+        }));
+        await milestoneMutation.mutate({
+          status: targetStatus,
+          paymentType,
+          receivedAmount: amount.trim() || undefined,
+          photos: uploadedPhotos,
+          files: filesPayload,
+        });
+        return;
+      }
       onMarkAsCompleted?.({
         paymentType,
-        remainingBalance: paymentType === 'partial' && remainingBalanceNum > 0 ? remainingBalanceStr : '',
+        remainingBalance:
+          paymentType === 'partial' && remainingBalanceNum > 0
+            ? remainingBalanceStr
+            : '',
       });
     }
   };
 
   const handlePickFiles = async () => {
     try {
-      const results = await pick({
-        allowMultiSelection: false,
-        type: [types.pdf, types.images],
-      });
-      if (results && results.length > 0) {
-        const file = results[0];
-        setUploadedDoc({
-          name: file.name ?? 'Payment_Receipt.pdf',
-          size: file.size ?? 1024 * 1024 * 1.5,
-          uri: file.uri,
-        });
+      const results = await pickDocument({ allowMultiple: true });
+      if (results.length > 0) {
+        const docs: UploadedDoc[] = [];
+        const imgs: PickedFile[] = [];
+        for (const f of results) {
+          if (f.type.startsWith('image/')) {
+            imgs.push(f);
+          } else {
+            docs.push({
+              name: f.name,
+              size: f.size,
+              uri: f.uri,
+              type: f.type,
+            });
+          }
+        }
+        if (docs.length > 0) {
+          setUploadedDocs(prev => [...prev, ...docs]);
+        }
+        if (imgs.length > 0) {
+          setUploadedPhotos(prev => [...prev, ...imgs]);
+        }
         setErrors(prev => ({ ...prev, doc: undefined }));
       }
     } catch (err) {
-      if (isErrorWithCode(err) && err.code === errorCodes.OPERATION_CANCELED) {
-        return;
-      }
-      // Fallback simulated document selection so it works smoothly in all preview/dev environments
-      setUploadedDoc({
-        name: 'Payment_Receipt_10kW.pdf',
-        size: 1024 * 1024 * 2.2,
-        uri: 'mock-payment-receipt-uri',
+      setApiError(getProjectErrorMessage(err));
+    }
+  };
+
+  const handlePickCameraProof = async () => {
+    try {
+      const picked = await pickCamera({
+        quality: 0.7,
+        maxWidth: 1600,
+        maxHeight: 1600,
       });
-      setErrors(prev => ({ ...prev, doc: undefined }));
+      if (picked.length > 0) {
+        setUploadedPhotos(prev => [...prev, ...picked]);
+        setErrors(prev => ({ ...prev, doc: undefined }));
+      }
+    } catch (err) {
+      setApiError(getProjectErrorMessage(err));
+    }
+  };
+
+  const handlePickPhotoProof = async () => {
+    try {
+      const picked = await pickImage({
+        allowMultiple: true,
+        quality: 0.7,
+        maxWidth: 1600,
+        maxHeight: 1600,
+      });
+      if (picked.length > 0) {
+        setUploadedPhotos(prev => [...prev, ...picked]);
+        setErrors(prev => ({ ...prev, doc: undefined }));
+      }
+    } catch (err) {
+      setApiError(getProjectErrorMessage(err));
     }
   };
 
@@ -381,6 +536,14 @@ export default function UpdateStatusScreen({
           showsVerticalScrollIndicator={false}
           keyboardShouldPersistTaps="handled"
         >
+          {apiError ? (
+            <StatusBanner
+              message={apiError}
+              variant="error"
+              onDismiss={() => setApiError(null)}
+            />
+          ) : null}
+
           {/* ----------------------------------------------------------------
               CARD 1: PROJECT OVERVIEW
              ---------------------------------------------------------------- */}
@@ -466,11 +629,13 @@ export default function UpdateStatusScreen({
                   <Check size={14} color="#FFFFFF" strokeWidth={3.2} />
                 </View>
                 <View style={styles.modeTextContainer}>
-                  <Text style={styles.milestoneAmountTitle}>₹1,35,000</Text>
+                  <Text style={styles.milestoneAmountTitle}>
+                    {milestone?.formattedAmount || '—'}
+                  </Text>
                   <Text style={styles.milestoneAmountSubtitle}>
-                    {currentStep === 'allThreeCompleted' || isAllThreeCompleted
-                      ? 'Advance • 50%'
-                      : 'Material Delivery • 40%'}
+                    {milestone
+                      ? `${milestone.title}${milestone.percentage ? ` • ${milestone.percentage}` : ''}`
+                      : 'Milestone'}
                   </Text>
                 </View>
               </View>
@@ -509,7 +674,47 @@ export default function UpdateStatusScreen({
                 CARD 2: ADD PAYMENT DETAILS
                ---------------------------------------------------------------- */}
             <View style={[styles.card, styles.addPaymentCard]}>
-              <Text style={styles.cardHeaderTitle}>ADD PAYMENT DETAILS</Text>
+              <Text style={styles.cardHeaderTitle}>MILESTONE STATUS & PAYMENT</Text>
+
+              <View style={styles.toggleRow}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="In Progress status"
+                  onPress={() => setTargetStatus('in_progress')}
+                  style={[
+                    styles.togglePill,
+                    targetStatus === 'in_progress' && styles.togglePillActive,
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.togglePillText,
+                      targetStatus === 'in_progress' && styles.togglePillTextActive,
+                    ]}
+                  >
+                    In Progress
+                  </Text>
+                </Pressable>
+
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Completed status"
+                  onPress={() => setTargetStatus('completed')}
+                  style={[
+                    styles.togglePill,
+                    targetStatus === 'completed' && styles.togglePillActive,
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.togglePillText,
+                      targetStatus === 'completed' && styles.togglePillTextActive,
+                    ]}
+                  >
+                    Completed
+                  </Text>
+                </Pressable>
+              </View>
 
               {/* Segmented Switcher: Full / Partial */}
               <View style={styles.toggleRow}>
@@ -518,7 +723,9 @@ export default function UpdateStatusScreen({
                   accessibilityLabel="Full payment"
                   onPress={() => {
                     setPaymentType('full');
-                    setAmount('135000');
+                    if (milestoneTotalNum > 0) {
+                      setAmount(String(milestoneTotalNum));
+                    }
                     if (errors.amount) {
                       setErrors(prev => ({ ...prev, amount: undefined }));
                     }
@@ -543,7 +750,7 @@ export default function UpdateStatusScreen({
                   accessibilityLabel="Partial payment"
                   onPress={() => {
                     setPaymentType('partial');
-                    if (amount === '135000') {
+                    if (milestoneTotalNum > 0 && amount === String(milestoneTotalNum)) {
                       setAmount('');
                     }
                   }}
@@ -611,7 +818,28 @@ export default function UpdateStatusScreen({
                 CARD 3: PAYMENT DOCUMENT & IMAGES
                ---------------------------------------------------------------- */}
             <View style={[styles.card, styles.uploadDocCard]}>
-              <Text style={styles.cardHeaderTitle}>PAYMENT DOCUMENT & IMAGES</Text>
+              <Text style={styles.cardHeaderTitle}>PROOF PHOTOS & DOCUMENTS</Text>
+
+              <View style={styles.proofPickerRow}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Take proof photo"
+                  onPress={handlePickCameraProof}
+                  style={styles.proofPickerBtn}
+                >
+                  <Camera size={15} color={GREEN} strokeWidth={2.2} />
+                  <Text style={styles.proofPickerText}>Camera</Text>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Pick proof photos"
+                  onPress={handlePickPhotoProof}
+                  style={styles.proofPickerBtn}
+                >
+                  <Upload size={15} color={GREEN} strokeWidth={2.2} />
+                  <Text style={styles.proofPickerText}>Photos</Text>
+                </Pressable>
+              </View>
 
               {/* Dashed Upload Box */}
               <Pressable
@@ -628,7 +856,7 @@ export default function UpdateStatusScreen({
                   Boolean(errors.doc) && styles.frameError,
                 ]}
               >
-                {uploadedDoc ? (
+                {uploadedDocs.length > 0 || uploadedPhotos.length > 0 ? (
                   <View style={styles.uploadedDocContent}>
                     <View style={styles.uploadedDocHeaderRow}>
                       <View style={styles.uploadedFileIconBox}>
@@ -640,7 +868,8 @@ export default function UpdateStatusScreen({
                         accessibilityLabel="Remove document"
                         onPress={(e) => {
                           e.stopPropagation();
-                          setUploadedDoc(null);
+                          setUploadedDocs([]);
+                          setUploadedPhotos([]);
                         }}
                         style={styles.removeDocBtn}
                       >
@@ -649,12 +878,12 @@ export default function UpdateStatusScreen({
                     </View>
 
                     <Text style={styles.uploadedFileName} numberOfLines={1}>
-                      {uploadedDoc.name}
+                      {uploadedDocs[0]?.name || uploadedPhotos[0]?.name || 'Attached proof'}
                     </Text>
                     <View style={styles.uploadedSuccessRow}>
                       <CheckCircle2 size={13} color={GREEN} strokeWidth={2.4} />
                       <Text style={styles.uploadedSuccessText}>
-                        {formatFileSize(uploadedDoc.size)} · Uploaded
+                        {`${uploadedPhotos.length} photo(s), ${uploadedDocs.length} doc(s)`}
                       </Text>
                     </View>
                   </View>
@@ -700,23 +929,47 @@ export default function UpdateStatusScreen({
           </Pressable>
         ) : (
           <View
-            accessibilityLabel="Swipe right to Mark As Completed"
+            accessibilityLabel={
+              targetStatus === 'in_progress'
+                ? 'Swipe right to Mark In Progress'
+                : 'Swipe right to Mark As Completed'
+            }
             onLayout={(e) => {
               swipeTrackWidthRef.current = e.nativeEvent.layout.width;
               handleMarkAsCompletedRef.current = handleMarkAsCompleted;
             }}
-            style={styles.markCompletedBtn}
+            style={[
+              styles.markCompletedBtn,
+              milestoneMutation.loading && styles.submitDisabled,
+            ]}
           >
             <Animated.View
-              {...panResponder.panHandlers}
+              {...(milestoneMutation.loading ? {} : panResponder.panHandlers)}
               style={[
                 styles.markCompletedIconCircle,
                 { transform: [{ translateX: swipeX }] },
               ]}
             >
-              <ChevronRight size={22} color="#1E7D32" strokeWidth={2.8} />
+              {milestoneMutation.loading ? (
+                <ActivityIndicator size="small" color={GREEN} />
+              ) : (
+                <ChevronRight size={22} color="#1E7D32" strokeWidth={2.8} />
+              )}
             </Animated.View>
-            <Text style={styles.markCompletedText}>Mark As Completed</Text>
+            <Pressable
+              accessibilityRole="button"
+              disabled={milestoneMutation.loading}
+              onPress={handleMarkAsCompleted}
+              style={{ flex: 1, justifyContent: 'center' }}
+            >
+              <Text style={styles.markCompletedText}>
+                {milestoneMutation.loading
+                  ? 'Updating...'
+                  : targetStatus === 'in_progress'
+                    ? 'Mark In Progress'
+                    : 'Mark As Completed'}
+              </Text>
+            </Pressable>
           </View>
         )}
       </View>
@@ -1124,6 +1377,32 @@ const styles = StyleSheet.create({
   },
   uploadBoxPressed: {
     opacity: 0.85,
+  },
+  proofPickerRow: {
+    flexDirection: 'row',
+    gap: 10,
+    marginBottom: 12,
+  },
+  proofPickerBtn: {
+    flex: 1,
+    height: 36,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#CFE5D8',
+    backgroundColor: '#F0F9F4',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+  },
+  proofPickerText: {
+    fontFamily: 'Manrope',
+    fontWeight: '600',
+    fontSize: 12.5,
+    color: GREEN,
+  },
+  submitDisabled: {
+    opacity: 0.65,
   },
   uploadIconCircle: {
     width: 44,

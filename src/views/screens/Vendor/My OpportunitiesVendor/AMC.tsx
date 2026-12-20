@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import {
-  Image,
+  ActivityIndicator,
+  Modal,
   Platform,
   Pressable,
   ScrollView,
@@ -20,10 +21,19 @@ import {
   Home,
   Briefcase,
   FileText,
-  MessageSquare,
+  Lock,
+  SlidersHorizontal,
   User,
   X,
 } from 'lucide-react-native';
+import { useVendorStatus } from '../../../../hooks/useVendorStatus';
+import {
+  useVendorOpportunitiesFeed,
+  type UnifiedOpportunityCardItem,
+} from '../../../../hooks/useVendorOpportunitiesFeed';
+import PagedList from '../../../components/common/PagedList';
+import StatusBanner from '../../../components/common/StatusBanner';
+import ChatTabIcon from '../../../components/common/ChatTabIcon';
 
 const GREEN = '#007E3E';
 const GREEN_LIGHT = '#E8F5E9';
@@ -53,110 +63,14 @@ const BRICOLAGE_MEDIUM_WEIGHT = Platform.select<'500' | undefined>({
   default: undefined,
 });
 
-// Real profile pictures for avatar stacks
-const AVATAR_URLS = [
-  'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=100&auto=format&fit=crop&q=80',
-  'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=100&auto=format&fit=crop&q=80',
-];
-
-export type AMCOpportunityItem = {
-  id: string;
-  title: string;
-  subtitle: string;
-  type: 'new_request' | 'pending' | 'won' | 'lost';
-  pendingStatus?: 'pending_bid' | 'approval_pending' | 'approved';
-  timeBadge: string;
-  category: 'amc';
-  bidsCount?: number;
-  yourBid?: string;
-  contractValue?: string;
-  winningBid?: string;
-  monthlyPayment?: string;
-  fullPayment?: string;
-  totalVisits?: string | number;
-  coverage?: string;
-  saved?: boolean;
-};
-
-const AMC_OPPORTUNITIES: AMCOpportunityItem[] = [
-  {
-    id: 'amc-1',
-    title: 'Solar Array - 10 kW',
-    subtitle: '5 kW • Residential • Chandigarh • 12 Months',
-    type: 'new_request',
-    timeBadge: '7 Days Ago',
-    category: 'amc',
-    bidsCount: 4,
-    saved: false,
-  },
-  {
-    id: 'amc-2a',
-    title: 'Solar Array - 10 kW',
-    subtitle: '5 kW • Residential • Chandigarh • 12 Months',
-    type: 'pending',
-    pendingStatus: 'approval_pending',
-    timeBadge: '7 Days Ago',
-    category: 'amc',
-    bidsCount: 4,
-    yourBid: '₹2,000/mo',
-    monthlyPayment: '₹2,000/mo',
-    fullPayment: '₹24,000',
-    totalVisits: '7',
-    coverage: 'AC, Deep Cleaning, Filters',
-    saved: false,
-  },
-  {
-    id: 'amc-2b',
-    title: 'Solar Array - 10 kW',
-    subtitle: '5 kW • Residential • Chandigarh • 12 Months',
-    type: 'pending',
-    pendingStatus: 'approved',
-    timeBadge: '7 Days Ago',
-    category: 'amc',
-    bidsCount: 4,
-    yourBid: '₹2,000/mo',
-    monthlyPayment: '₹2,000/mo',
-    fullPayment: '₹24,000',
-    totalVisits: '7',
-    coverage: 'AC, Deep Cleaning, Filters',
-    saved: false,
-  },
-  {
-    id: 'amc-3',
-    title: 'Solar Array - 10 kW',
-    subtitle: '5 kW • Residential • Chandigarh • 12 Months',
-    type: 'won',
-    timeBadge: '7 Days Ago',
-    category: 'amc',
-    contractValue: '₹2,000/mo',
-    yourBid: '₹2,000/mo',
-    monthlyPayment: '₹2,000/mo',
-    fullPayment: '₹24,000',
-    totalVisits: '7',
-    coverage: 'AC, Deep Cleaning, Filters',
-    saved: false,
-  },
-  {
-    id: 'amc-4',
-    title: 'Solar Array - 10 kW',
-    subtitle: '5 kW • Residential • Chandigarh • 12 Months',
-    type: 'lost',
-    timeBadge: '7 Days Ago',
-    category: 'amc',
-    yourBid: '₹2,000/mo',
-    monthlyPayment: '₹2,000/mo',
-    fullPayment: '₹24,000',
-    totalVisits: '7',
-    coverage: 'AC, Deep Cleaning, Filters',
-    saved: false,
-  },
-];
+export type AMCOpportunityItem = UnifiedOpportunityCardItem;
 
 export type AMCScreenProps = {
   initialFilter?: 'All' | 'New' | 'Pending' | 'Won' | 'Lost';
   onFilterChange?: (filter: 'All' | 'New' | 'Pending' | 'Won' | 'Lost') => void;
   showBackButton?: boolean;
   onBack?: () => void;
+  onCompleteKyc?: () => void;
   onTabChange?: (tab: 'new_jobs' | 'amc') => void;
   onNavigateHome?: () => void;
   onNavigateJobs?: () => void;
@@ -173,6 +87,7 @@ export default function AMCScreen({
   onFilterChange,
   showBackButton = false,
   onBack,
+  onCompleteKyc,
   onTabChange,
   onNavigateHome,
   onNavigateJobs,
@@ -184,12 +99,27 @@ export default function AMCScreen({
   onViewProject,
 }: AMCScreenProps) {
   const insets = useSafeAreaInsets();
+  const vendorStatus = useVendorStatus();
   const [activeFilter, setActiveFilter] = useState<'All' | 'New' | 'Pending' | 'Won' | 'Lost'>(initialFilter);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const [filterModalOpen, setFilterModalOpen] = useState(false);
+  const [cityFilter, setCityFilter] = useState('');
+  const [typeFilter, setTypeFilter] = useState('');
+  const [capacityFilter, setCapacityFilter] = useState('');
+  const [draftCity, setDraftCity] = useState('');
+  const [draftType, setDraftType] = useState('');
+  const [draftCapacity, setDraftCapacity] = useState('');
   const [activeBottomTab, setActiveBottomTab] = useState<'home' | 'jobs' | 'docs' | 'chats' | 'profile'>('jobs');
-  const [savedItems, setSavedItems] = useState<Record<string, boolean>>({
-    'amc-1': false,
+
+  const feed = useVendorOpportunitiesFeed({
+    category: 'amc',
+    filter: activeFilter,
+    search: searchQuery,
+    city: cityFilter,
+    type: typeFilter,
+    capacity: capacityFilter,
+    enabled: vendorStatus.canAccessOpportunities,
   });
 
   useEffect(() => {
@@ -198,36 +128,15 @@ export default function AMCScreen({
     }
   }, [initialFilter]);
 
-  const toggleSave = (id: string) => {
-    setSavedItems((prev) => ({ ...prev, [id]: !prev[id] }));
-  };
+  const hasApiFilters = Boolean(cityFilter || typeFilter || capacityFilter);
 
-  // Filter chips configuration (Lost has 5 count matching screenshot)
   const filterChips = [
     { key: 'All', label: 'All' },
-    { key: 'New', label: 'New (4)' },
-    { key: 'Pending', label: 'Pending (4)' },
-    { key: 'Won', label: 'Won (4)' },
-    { key: 'Lost', label: 'Lost (5)' },
+    { key: 'New', label: `New (${feed.counts.newCount})` },
+    { key: 'Pending', label: `Pending (${feed.counts.pendingCount})` },
+    { key: 'Won', label: `Won (${feed.counts.wonCount})` },
+    { key: 'Lost', label: `Lost (${feed.counts.lostCount})` },
   ] as const;
-
-  const filteredOpportunities = AMC_OPPORTUNITIES.filter((item) => {
-    if (activeFilter === 'All' && item.id === 'amc-2b') return false;
-    if (activeFilter === 'New' && item.type !== 'new_request') return false;
-    if (activeFilter === 'Pending' && item.type !== 'pending') return false;
-    if (activeFilter === 'Won' && item.type !== 'won') return false;
-    if (activeFilter === 'Lost' && item.type !== 'lost') return false;
-
-    if (searchQuery.trim().length > 0) {
-      const q = searchQuery.toLowerCase();
-      return (
-        item.title.toLowerCase().includes(q) ||
-        item.subtitle.toLowerCase().includes(q)
-      );
-    }
-
-    return true;
-  });
 
   return (
     <View style={styles.root}>
@@ -360,207 +269,371 @@ export default function AMCScreen({
               </Pressable>
             );
           })}
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Filter by city, type, or capacity"
+            onPress={() => {
+              setDraftCity(cityFilter);
+              setDraftType(typeFilter);
+              setDraftCapacity(capacityFilter);
+              setFilterModalOpen(true);
+            }}
+            style={[
+              styles.filterChip,
+              hasApiFilters ? styles.filterChipActive : styles.filterChipInactive,
+              styles.apiFilterChip,
+            ]}
+          >
+            <SlidersHorizontal
+              size={12}
+              color={hasApiFilters ? '#FFFFFF' : '#4B5563'}
+              strokeWidth={2}
+            />
+            <Text
+              style={[
+                styles.filterChipText,
+                hasApiFilters ? styles.filterChipTextActive : styles.filterChipTextInactive,
+              ]}
+            >
+              {hasApiFilters ? 'Filters Active' : 'Filters'}
+            </Text>
+          </Pressable>
         </ScrollView>
       </View>
 
       {/* ==================================================================
           3. OPPORTUNITY CARDS LIST
          ================================================================== */}
-      <ScrollView
-        style={styles.cardsScroll}
-        contentContainerStyle={[
-          styles.cardsScrollContent,
-          { paddingBottom: Math.max(insets.bottom + 90, 110) },
-        ]}
-        showsVerticalScrollIndicator={false}
-      >
-        {filteredOpportunities.length === 0 ? (
+      {vendorStatus.loading ? (
+        <View style={styles.emptyStateContainer}>
+          <ActivityIndicator size="small" color={GREEN} />
+        </View>
+      ) : !vendorStatus.canAccessOpportunities ? (
+        <ScrollView
+          style={styles.cardsScroll}
+          contentContainerStyle={[
+            styles.cardsScrollContent,
+            { paddingBottom: Math.max(insets.bottom + 90, 110) },
+          ]}
+        >
           <View style={styles.emptyStateContainer}>
-            <Text style={styles.emptyTitle}>No Opportunities Found</Text>
-            <Text style={styles.emptySubtitle}>
-              Try changing your filter or search query.
+            <Lock size={28} color="#B45309" strokeWidth={2} />
+            <Text style={[styles.emptyTitle, { marginTop: 10 }]}>
+              {vendorStatus.isSuspended
+                ? 'Account Suspended'
+                : 'Verification pending'}
             </Text>
+            <Text style={styles.emptySubtitle}>
+              {vendorStatus.bannerMessage ||
+                'Opportunities and bidding are locked until your KYC is approved.'}
+            </Text>
+            {vendorStatus.bannerMessage ? (
+              <StatusBanner
+                message={vendorStatus.bannerMessage}
+                variant={vendorStatus.bannerVariant}
+                retryLabel={
+                  vendorStatus.isSuspended
+                    ? undefined
+                    : vendorStatus.isRejected
+                      ? 'Resubmit KYC'
+                      : 'Complete KYC'
+                }
+                onRetry={!vendorStatus.isSuspended ? onCompleteKyc : undefined}
+                style={{ marginTop: 14, width: '100%' }}
+              />
+            ) : null}
           </View>
-        ) : (
-          filteredOpportunities.map((item) => (
-            <Pressable
-              key={item.id}
-              style={styles.opportunityCard}
-              onPress={() => onViewDetails?.(item)}
-            >
-              {/* Card Top Row: Badges */}
-              <View style={styles.cardTopRow}>
-                {/* Status Badge */}
-                {item.type === 'new_request' && (
-                  <View style={styles.newRequestBadge}>
-                    <Text style={styles.newRequestText}>NEW REQUEST</Text>
-                  </View>
-                )}
-                {item.type === 'pending' && (
-                  item.pendingStatus === 'approved' ? (
-                    <View style={styles.approvedBadge}>
-                      <Text style={styles.approvedText}>APPROVED</Text>
+        </ScrollView>
+      ) : (
+        <PagedList
+          data={feed.items}
+          keyExtractor={(item) => `${item.type}-${item.id}-${item.bidId || 'req'}`}
+          loading={feed.loading}
+          refreshing={feed.refreshing}
+          loadingMore={feed.loadingMore}
+          hasMore={feed.hasMore}
+          error={feed.error}
+          onRefresh={feed.refresh}
+          onRetry={feed.retry}
+          onLoadMore={feed.loadMore}
+          emptyText="No AMC Opportunities Found. Try changing your filter or search query."
+          style={styles.cardsScroll}
+          contentContainerStyle={[
+            styles.cardsScrollContent,
+            { paddingBottom: Math.max(insets.bottom + 90, 110) },
+          ]}
+          showsVerticalScrollIndicator={false}
+          ListHeaderComponent={
+            feed.actionError ? (
+              <StatusBanner
+                message={feed.actionError}
+                variant="error"
+                onDismiss={feed.clearActionError}
+              />
+            ) : null
+          }
+          renderItem={({ item }) => {
+            const chip = item.statusChip;
+            const hasExistingBid = Boolean(item.bidId || item.existingBid);
+            const bidActionLabel = hasExistingBid ? 'Edit Bid' : 'Submit Bid';
+            const deadlineDisabled = Boolean(item.isDeadlineExpired);
+
+            return (
+              <Pressable
+                style={styles.opportunityCard}
+                onPress={() => onViewDetails?.(item)}
+              >
+                {/* Card Top Row: Badges */}
+                <View style={styles.cardTopRow}>
+                  {item.type === 'new_request' ? (
+                    <View style={styles.newRequestBadge}>
+                      <Text style={styles.newRequestText}>NEW REQUEST</Text>
+                    </View>
+                  ) : item.type === 'won' ? (
+                    <View style={styles.wonBadge}>
+                      <Svg width="100%" height="100%" style={StyleSheet.absoluteFill} pointerEvents="none">
+                        <Defs>
+                          <LinearGradient id={`wonBadgeGrad-${item.id}`} x1="83%" y1="0%" x2="17%" y2="100%">
+                            <Stop offset="19.78%" stopColor="#77C34B" />
+                            <Stop offset="62.66%" stopColor="#469319" />
+                          </LinearGradient>
+                        </Defs>
+                        <Rect width="100%" height="100%" rx={14} fill={`url(#wonBadgeGrad-${item.id})`} />
+                      </Svg>
+                      <Text style={styles.wonText}>BID WON</Text>
+                    </View>
+                  ) : item.type === 'lost' ? (
+                    <View style={styles.lostBadge}>
+                      <Text style={styles.lostText}>BID LOST</Text>
                     </View>
                   ) : (
-                    <View style={styles.approvalPendingBadge}>
-                      <Text style={styles.approvalPendingText}>PENDING BID</Text>
-                    </View>
-                  )
-                )}
-                {item.type === 'won' && (
-                  <View style={styles.wonBadge}>
-                    <Svg width="100%" height="100%" style={StyleSheet.absoluteFill} pointerEvents="none">
-                      <Defs>
-                        <LinearGradient id={`wonBadgeGrad-${item.id}`} x1="83%" y1="0%" x2="17%" y2="100%">
-                          <Stop offset="19.78%" stopColor="#77C34B" />
-                          <Stop offset="62.66%" stopColor="#469319" />
-                        </LinearGradient>
-                      </Defs>
-                      <Rect width="100%" height="100%" rx={14} fill={`url(#wonBadgeGrad-${item.id})`} />
-                    </Svg>
-                    <Text style={styles.wonText}>BID WON</Text>
-                  </View>
-                )}
-                {item.type === 'lost' && (
-                  <View style={styles.lostBadge}>
-                    <Text style={styles.lostText}>BID LOST</Text>
-                  </View>
-                )}
-
-                {/* Time Badge (7 Days Ago with green clock) */}
-                <View style={styles.timeBadgeBox}>
-                  <Clock size={14} color={GREEN} strokeWidth={2} />
-                  <Text style={styles.timeBadgeText}>{item.timeBadge}</Text>
-                </View>
-              </View>
-
-              {/* Title & Subtitle */}
-              <View style={styles.cardTitleCol}>
-                <Text style={styles.projectTitle} numberOfLines={1}>
-                  {item.title}
-                </Text>
-                <View style={styles.subtitleRow}>
-                  {item.subtitle.split('•').map((part, idx, arr) => (
-                    <React.Fragment key={`${item.id}-sub-${idx}`}>
-                      <Text style={styles.projectSubtitle} numberOfLines={1}>
-                        {part.trim()}
+                    <View
+                      style={[
+                        styles.statusChipBadge,
+                        chip ? { backgroundColor: chip.backgroundColor } : styles.approvalPendingBadge,
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.statusChipText,
+                          chip ? { color: chip.color } : styles.approvalPendingText,
+                        ]}
+                      >
+                        {chip?.label || 'PENDING VERIFICATION'}
                       </Text>
-                      {idx < arr.length - 1 && <View style={styles.ellipseDot} />}
-                    </React.Fragment>
-                  ))}
-                </View>
-              </View>
-
-              {/* Meta Row: Avatars & Bid Details */}
-              <View style={styles.metaRow}>
-                {/* Vendor Avatars stack (Only for new_request & pending) */}
-                {item.type === 'new_request' || item.type === 'pending' ? (
-                  <View style={styles.avatarStack}>
-                    <Image
-                      source={{ uri: AVATAR_URLS[0] }}
-                      style={[styles.miniAvatar, { zIndex: 2 }]}
-                    />
-                    <Image
-                      source={{ uri: AVATAR_URLS[1] }}
-                      style={[styles.miniAvatar, { zIndex: 1, marginLeft: -8 }]}
-                    />
-                    <View style={styles.bidsBadge}>
-                      <Text style={styles.bidsBadgeText}>+4 bids</Text>
                     </View>
+                  )}
+
+                  <View style={styles.timeBadgeBox}>
+                    <Clock size={14} color={GREEN} strokeWidth={2} />
+                    <Text style={styles.timeBadgeText}>
+                      {item.deadlineLabel || item.timeBadge}
+                    </Text>
                   </View>
+                </View>
+
+                {/* Title & Subtitle */}
+                <View style={styles.cardTitleCol}>
+                  <Text style={styles.projectTitle} numberOfLines={1}>
+                    {item.title}
+                  </Text>
+                  <View style={styles.subtitleRow}>
+                    {item.subtitle.split('•').map((part, idx, arr) => (
+                      <React.Fragment key={`${item.id}-sub-${idx}`}>
+                        <Text style={styles.projectSubtitle} numberOfLines={1}>
+                          {part.trim()}
+                        </Text>
+                        {idx < arr.length - 1 && <View style={styles.ellipseDot} />}
+                      </React.Fragment>
+                    ))}
+                  </View>
+                </View>
+
+                {item.bidStatus === 'rejected' && item.rejectionReason ? (
+                  <Text style={styles.rejectionReasonText}>
+                    Rejected: {item.rejectionReason}
+                  </Text>
                 ) : null}
 
-                {/* Pending Bid meta text (right aligned) */}
-                {item.type === 'pending' && (
-                  <Text style={styles.bidMetaText}>
-                    Your Bid: <Text style={styles.bidMetaHighlight}>{item.yourBid}</Text>
-                  </Text>
-                )}
+                {/* Meta Row */}
+                <View style={styles.metaRow}>
+                  {typeof item.bidsCount === 'number' && (
+                    <View style={styles.bidsBadge}>
+                      <Text style={styles.bidsBadgeText}>+{item.bidsCount} bids</Text>
+                    </View>
+                  )}
 
-                {/* Won Bid meta text (left aligned) */}
-                {item.type === 'won' && (
-                  <Text style={styles.contractValueText}>
-                    Contract Value: <Text style={styles.contractValueHighlight}>{item.contractValue}</Text>
-                  </Text>
-                )}
+                  {item.type === 'pending' && item.yourBid ? (
+                    <Text style={styles.bidMetaText}>
+                      Your Bid: <Text style={styles.bidMetaHighlight}>{item.yourBid}</Text>
+                    </Text>
+                  ) : null}
 
-                {/* Lost Bid meta text (left aligned) */}
-                {item.type === 'lost' && (
-                  <Text style={styles.lostMetaText}>
-                    Your Bid: <Text style={styles.lostMetaHighlight}>{item.yourBid}</Text>
-                  </Text>
-                )}
-              </View>
+                  {item.type === 'won' && item.contractValue ? (
+                    <Text style={styles.contractValueText}>
+                      Contract Value: <Text style={styles.contractValueHighlight}>{item.contractValue}</Text>
+                    </Text>
+                  ) : null}
 
-              {/* Divider Line */}
-              <View style={styles.cardDivider} />
+                  {item.type === 'lost' && item.yourBid ? (
+                    <Text style={styles.lostMetaText}>
+                      Your Bid: <Text style={styles.lostMetaHighlight}>{item.yourBid}</Text>
+                    </Text>
+                  ) : null}
+                </View>
 
-              {/* Card Action Buttons */}
-              {item.type === 'new_request' ? (
-                /* 3 Action Buttons Row */
-                <View style={styles.actionRow}>
-                  {/* View Details Button */}
+                <View style={styles.cardDivider} />
+
+                {item.type === 'new_request' ? (
+                  <View style={styles.actionRow}>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="View Details"
+                      onPress={() => onViewDetails?.(item)}
+                      style={styles.viewDetailsBtn}
+                    >
+                      <Text style={styles.viewDetailsBtnText} numberOfLines={1}>View Details</Text>
+                    </Pressable>
+
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={bidActionLabel}
+                      disabled={deadlineDisabled}
+                      onPress={() => onSubmitBid?.(item)}
+                      style={[
+                        styles.submitBidBtn,
+                        deadlineDisabled && { opacity: 0.45 },
+                      ]}
+                    >
+                      <Text style={styles.submitBidBtnText} numberOfLines={1}>
+                        {bidActionLabel}
+                      </Text>
+                    </Pressable>
+
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="Save opportunity"
+                      onPress={() => feed.toggleSave(item)}
+                      style={styles.saveBadgeBtn}
+                    >
+                      <Bookmark
+                        size={16}
+                        color="#F7B53A"
+                        fill={item.saved ? '#F7B53A' : 'transparent'}
+                        strokeWidth={1.8}
+                      />
+                    </Pressable>
+                  </View>
+                ) : item.type === 'won' ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="View Project"
+                    onPress={() => onViewProject?.(item)}
+                    style={styles.fullActionBtn}
+                  >
+                    <Text style={styles.fullActionBtnText}>View Project</Text>
+                    <ChevronRight size={16} color="#FFFFFF" strokeWidth={2.2} />
+                  </Pressable>
+                ) : (
                   <Pressable
                     accessibilityRole="button"
                     accessibilityLabel="View Details"
                     onPress={() => onViewDetails?.(item)}
-                    style={styles.viewDetailsBtn}
+                    style={styles.fullActionBtn}
                   >
-                    <Text style={styles.viewDetailsBtnText} numberOfLines={1}>View Details</Text>
+                    <Text style={styles.fullActionBtnText}>View Details</Text>
+                    <ChevronRight size={16} color="#FFFFFF" strokeWidth={2.2} />
                   </Pressable>
+                )}
+              </Pressable>
+            );
+          }}
+        />
+      )}
 
-                  {/* Submit Bid Button */}
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel="Submit Bid"
-                    onPress={() => onSubmitBid?.(item)}
-                    style={styles.submitBidBtn}
-                  >
-                    <Text style={styles.submitBidBtnText} numberOfLines={1}>Submit Bid</Text>
-                  </Pressable>
+      {/* Filter Modal */}
+      <Modal
+        visible={filterModalOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setFilterModalOpen(false)}
+      >
+        <Pressable
+          style={styles.filterModalOverlay}
+          onPress={() => setFilterModalOpen(false)}
+        >
+          <Pressable style={styles.filterModalCard} onPress={() => {}}>
+            <Text style={styles.filterModalTitle}>Filter AMC Opportunities</Text>
 
-                  {/* Bookmark Save Button */}
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel="Save opportunity"
-                    onPress={() => toggleSave(item.id)}
-                    style={styles.saveBadgeBtn}
-                  >
-                    <Bookmark
-                      size={16}
-                      color="#F7B53A"
-                      fill={savedItems[item.id] ? '#F7B53A' : 'transparent'}
-                      strokeWidth={1.8}
-                    />
-                  </Pressable>
-                </View>
-              ) : item.type === 'won' ? (
-                /* Full-width View Project button (solid green #007E3E) */
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel="View Project"
-                  onPress={() => onViewProject?.(item)}
-                  style={styles.fullActionBtn}
-                >
-                  <Text style={styles.fullActionBtnText}>View Project</Text>
-                  <ChevronRight size={16} color="#FFFFFF" strokeWidth={2.2} />
-                </Pressable>
-              ) : (
-                /* Full-width View Details button for Pending and Lost (solid green #007E3E) */
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel="View Details"
-                  onPress={() => onViewDetails?.(item)}
-                  style={styles.fullActionBtn}
-                >
-                  <Text style={styles.fullActionBtnText}>View Details</Text>
-                  <ChevronRight size={16} color="#FFFFFF" strokeWidth={2.2} />
-                </Pressable>
-              )}
-            </Pressable>
-          ))
-        )}
-      </ScrollView>
+            <View style={styles.filterFieldGroup}>
+              <Text style={styles.filterFieldLabel}>City</Text>
+              <TextInput
+                value={draftCity}
+                onChangeText={setDraftCity}
+                placeholder="e.g. Chandigarh"
+                placeholderTextColor="#9CA3AF"
+                style={styles.filterTextInput}
+              />
+            </View>
+
+            <View style={styles.filterFieldGroup}>
+              <Text style={styles.filterFieldLabel}>Property / Solution Type</Text>
+              <TextInput
+                value={draftType}
+                onChangeText={setDraftType}
+                placeholder="e.g. residential, commercial"
+                placeholderTextColor="#9CA3AF"
+                style={styles.filterTextInput}
+              />
+            </View>
+
+            <View style={styles.filterFieldGroup}>
+              <Text style={styles.filterFieldLabel}>Capacity (kW)</Text>
+              <TextInput
+                value={draftCapacity}
+                onChangeText={setDraftCapacity}
+                placeholder="e.g. 5"
+                placeholderTextColor="#9CA3AF"
+                keyboardType="numeric"
+                style={styles.filterTextInput}
+              />
+            </View>
+
+            <View style={styles.filterModalActions}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Clear filters"
+                onPress={() => {
+                  setDraftCity('');
+                  setDraftType('');
+                  setDraftCapacity('');
+                  setCityFilter('');
+                  setTypeFilter('');
+                  setCapacityFilter('');
+                  setFilterModalOpen(false);
+                }}
+                style={styles.filterClearBtn}
+              >
+                <Text style={styles.filterClearBtnText}>Clear</Text>
+              </Pressable>
+
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Apply filters"
+                onPress={() => {
+                  setCityFilter(draftCity.trim());
+                  setTypeFilter(draftType.trim());
+                  setCapacityFilter(draftCapacity.trim());
+                  setFilterModalOpen(false);
+                }}
+                style={styles.filterApplyBtn}
+              >
+                <Text style={styles.filterApplyBtnText}>Apply</Text>
+              </Pressable>
+            </View>
+          </Pressable>
+        </Pressable>
+      </Modal>
 
       {/* ==================================================================
           4. FLOATING BOTTOM NAVIGATION BAR (342x64, radius 32, bg #FFFFFFCC)
@@ -640,10 +713,10 @@ export default function AMCScreen({
         >
           {activeBottomTab === 'chats' ? (
             <View style={styles.activePill}>
-              <MessageSquare size={20} color={GREEN} strokeWidth={2.4} />
+              <ChatTabIcon color={GREEN} size={20} strokeWidth={2.4} />
             </View>
           ) : (
-            <MessageSquare size={20} color={TEXT_MUTED} strokeWidth={2} />
+            <ChatTabIcon color={TEXT_MUTED} size={20} strokeWidth={2} />
           )}
         </Pressable>
 
@@ -1286,5 +1359,108 @@ const styles = StyleSheet.create({
     backgroundColor: '#E8F5E9',
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  apiFilterChip: {
+    flexDirection: 'row',
+    gap: 5,
+  },
+  statusChipBadge: {
+    height: 24,
+    paddingHorizontal: 8,
+    paddingVertical: 5,
+    borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  statusChipText: {
+    fontFamily: 'Manrope',
+    fontWeight: '800',
+    fontSize: 10,
+    lineHeight: 10,
+    letterSpacing: 0,
+    textTransform: 'uppercase',
+    includeFontPadding: false,
+  },
+  rejectionReasonText: {
+    fontFamily: 'Manrope',
+    fontWeight: '600',
+    fontSize: 12,
+    color: '#B91C1C',
+  },
+  filterModalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.45)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 24,
+  },
+  filterModalCard: {
+    width: '100%',
+    maxWidth: 342,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 20,
+    padding: 18,
+    gap: 12,
+  },
+  filterModalTitle: {
+    fontFamily: BRICOLAGE_BOLD_FONT,
+    fontWeight: BRICOLAGE_BOLD_WEIGHT,
+    fontSize: 18,
+    color: INK_DARK,
+  },
+  filterFieldGroup: {
+    gap: 6,
+  },
+  filterFieldLabel: {
+    fontFamily: 'Manrope',
+    fontWeight: '600',
+    fontSize: 13,
+    color: '#3E3E3E',
+  },
+  filterTextInput: {
+    height: 42,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: BORDER_COLOR,
+    paddingHorizontal: 12,
+    fontFamily: 'Manrope',
+    fontSize: 13,
+    color: INK_DARK,
+    backgroundColor: '#FFFFFF',
+  },
+  filterModalActions: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    gap: 10,
+    marginTop: 4,
+  },
+  filterClearBtn: {
+    height: 40,
+    paddingHorizontal: 16,
+    borderRadius: 20,
+    borderWidth: 1,
+    borderColor: BORDER_COLOR,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  filterClearBtnText: {
+    fontFamily: 'Manrope',
+    fontWeight: '600',
+    fontSize: 13,
+    color: TEXT_MUTED,
+  },
+  filterApplyBtn: {
+    height: 40,
+    paddingHorizontal: 20,
+    borderRadius: 20,
+    backgroundColor: GREEN,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  filterApplyBtnText: {
+    fontFamily: 'Manrope',
+    fontWeight: '700',
+    fontSize: 13,
+    color: '#FFFFFF',
   },
 });

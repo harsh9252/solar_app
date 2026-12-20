@@ -124,6 +124,21 @@ function setCachedProfile(profile: CustomerProfile | null): void {
   cachedProfileAt = profile ? Date.now() : 0;
 }
 
+function strFromSources(
+  sources: Array<Record<string, unknown>>,
+  ...keys: string[]
+): string | undefined {
+  for (const src of sources) {
+    for (const key of keys) {
+      const val = src[key];
+      if (typeof val === 'string' && val.trim()) {
+        return val.trim();
+      }
+    }
+  }
+  return undefined;
+}
+
 function normalizeCustomerProfile(raw: unknown): CustomerProfile {
   if (!raw || typeof raw !== 'object') {
     return {};
@@ -140,31 +155,61 @@ function normalizeCustomerProfile(raw: unknown): CustomerProfile {
         ? (obj.customer as Record<string, unknown>)
         : {};
 
+  const sources = [obj, nestedProfile, nestedUser];
   const merged: Record<string, unknown> = {
     ...nestedUser,
     ...nestedProfile,
     ...obj,
   };
 
-  const str = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
-
   return {
     ...merged,
-    accountType: (str(merged.accountType) ?? str(merged.account_type) ?? str(merged.profileType) ?? str(merged.profile_type)) as CustomerAccountType | undefined,
-    fullName: str(merged.fullName) ?? str(merged.full_name) ?? str(merged.name),
-    name: str(merged.name) ?? str(merged.fullName) ?? str(merged.full_name),
-    email: str(merged.email) ?? str(merged.businessEmail) ?? str(merged.business_email),
-    phone: str(merged.phone) ?? str(merged.phoneNumber) ?? str(merged.phone_number),
-    avatarUrl: str(merged.avatarUrl) ?? str(merged.avatar_url) ?? str(merged.avatar),
-    companyName: str(merged.companyName) ?? str(merged.company_name) ?? str(merged.businessName) ?? str(merged.business_name),
-    gstNumber: str(merged.gstNumber) ?? str(merged.gst_number),
-    businessEmail: str(merged.businessEmail) ?? str(merged.business_email),
-    businessAddress: str(merged.businessAddress) ?? str(merged.business_address) ?? str(merged.address),
-    address: str(merged.address) ?? str(merged.businessAddress) ?? str(merged.business_address),
-    city: str(merged.city),
-    state: str(merged.state),
-    pincode: str(merged.pincode),
-    language: str(merged.language),
+    accountType: strFromSources(
+      sources,
+      'accountType',
+      'account_type',
+      'profileType',
+      'profile_type',
+    ) as CustomerAccountType | undefined,
+    fullName: strFromSources(sources, 'fullName', 'full_name', 'name'),
+    name: strFromSources(sources, 'name', 'fullName', 'full_name'),
+    email: strFromSources(
+      sources,
+      'email',
+      'businessEmail',
+      'business_email',
+    ),
+    phone: strFromSources(sources, 'phone', 'phoneNumber', 'phone_number'),
+    avatarUrl: strFromSources(sources, 'avatarUrl', 'avatar_url', 'avatar'),
+    companyName: strFromSources(
+      sources,
+      'companyName',
+      'company_name',
+      'businessName',
+      'business_name',
+    ),
+    gstNumber: strFromSources(sources, 'gstNumber', 'gst_number'),
+    businessEmail: strFromSources(
+      sources,
+      'businessEmail',
+      'business_email',
+    ),
+    businessAddress: strFromSources(
+      sources,
+      'businessAddress',
+      'business_address',
+      'address',
+    ),
+    address: strFromSources(
+      sources,
+      'address',
+      'businessAddress',
+      'business_address',
+    ),
+    city: strFromSources(sources, 'city'),
+    state: strFromSources(sources, 'state'),
+    pincode: strFromSources(sources, 'pincode'),
+    language: strFromSources(sources, 'language'),
   };
 }
 
@@ -227,11 +272,52 @@ export async function getProfile(
   return request;
 }
 
+async function resolveFileSize(file: PickedFile): Promise<number | undefined> {
+  if (typeof file.size === 'number') {
+    return file.size;
+  }
+  if (!file.uri) {
+    return undefined;
+  }
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const FileSystem = require('expo-file-system');
+    if (FileSystem && typeof FileSystem.getInfoAsync === 'function') {
+      const info = await FileSystem.getInfoAsync(file.uri, { size: true });
+      if (info && typeof info.size === 'number') {
+        return info.size;
+      }
+    }
+  } catch {
+    // Not installed
+  }
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const RNFS = require('react-native-fs');
+    const fs = RNFS?.default ?? RNFS;
+    if (fs && typeof fs.stat === 'function') {
+      const normalizedPath = file.uri.replace(/^file:\/\//, '');
+      const stat = await fs.stat(normalizedPath);
+      const sizeNum = Number(stat?.size);
+      if (!Number.isNaN(sizeNum) && sizeNum >= 0) {
+        return sizeNum;
+      }
+    }
+  } catch {
+    // Not installed or inaccessible URI
+  }
+  return undefined;
+}
+
 // 4. POST /customer/profile/avatar (multipart field 'avatar', image only, max 2MB)
 export async function uploadAvatar(
   file: PickedFile,
 ): Promise<{ avatarUrl?: string; profile?: CustomerProfile }> {
-  const validation = validateFile(file, {
+  const resolvedSize = await resolveFileSize(file);
+  const fileToValidate: PickedFile =
+    typeof resolvedSize === 'number' ? { ...file, size: resolvedSize } : file;
+
+  const validation = validateFile(fileToValidate, {
     maxSizeBytes: AVATAR_MAX_BYTES,
     allowedTypes: ['image/*'],
   });
@@ -246,7 +332,7 @@ export async function uploadAvatar(
     });
   }
 
-  const formData = buildFormData({}, { avatar: file });
+  const formData = buildFormData({}, { avatar: fileToValidate });
   const res = await post<{ avatarUrl?: string; profile?: CustomerProfile }>(
     '/customer/profile/avatar',
     undefined,
@@ -293,27 +379,75 @@ export async function requestEmailChange(
   return res;
 }
 
+function normalizeAddress(raw: unknown): CustomerAddress {
+  const obj = (raw && typeof raw === 'object' ? raw : {}) as Record<
+    string,
+    unknown
+  >;
+  return {
+    id: String(obj.id ?? ''),
+    label: String(obj.label ?? ''),
+    addressLine: String(obj.addressLine ?? obj.address_line ?? obj.address ?? ''),
+    city: String(obj.city ?? ''),
+    state: String(obj.state ?? ''),
+    pincode: String(obj.pincode ?? ''),
+    lat: typeof obj.lat === 'number' ? obj.lat : null,
+    lng: typeof obj.lng === 'number' ? obj.lng : null,
+    isDefault: Boolean(obj.isDefault ?? obj.is_default),
+    createdAt: typeof obj.createdAt === 'string' ? obj.createdAt : undefined,
+    updatedAt: typeof obj.updatedAt === 'string' ? obj.updatedAt : undefined,
+  };
+}
+
+function normalizeNotificationPreferences(
+  raw: unknown,
+): NotificationPreferences {
+  const obj = (raw && typeof raw === 'object' ? raw : {}) as Record<
+    string,
+    unknown
+  >;
+  const source =
+    obj.preferences && typeof obj.preferences === 'object'
+      ? (obj.preferences as Record<string, unknown>)
+      : obj;
+  return {
+    in_app: Boolean(source.in_app ?? source.inApp ?? true),
+    email: Boolean(source.email ?? true),
+    sms: Boolean(source.sms ?? true),
+  };
+}
+
 // 8. POST /customer/addresses
-export function createAddress(
+export async function createAddress(
   payload: CustomerAddressInput,
 ): Promise<CustomerAddress> {
-  return post<CustomerAddress>('/customer/addresses', payload);
+  const res = await post<unknown>('/customer/addresses', payload);
+  return normalizeAddress(res);
 }
 
 // 9. GET /customer/addresses
-export function getAddresses(): Promise<CustomerAddress[]> {
-  return get<CustomerAddress[]>('/customer/addresses');
+export async function getAddresses(): Promise<CustomerAddress[]> {
+  const res = await get<unknown>('/customer/addresses');
+  const list = Array.isArray(res)
+    ? res
+    : res && typeof res === 'object'
+      ? ((res as Record<string, unknown>).addresses ??
+          (res as Record<string, unknown>).items ??
+          [])
+      : [];
+  return Array.isArray(list) ? list.map(normalizeAddress) : [];
 }
 
 // 10. PUT /customer/addresses/:id
-export function updateAddress(
+export async function updateAddress(
   id: string,
   payload: Partial<CustomerAddressInput>,
 ): Promise<CustomerAddress> {
-  return put<CustomerAddress>(
+  const res = await put<unknown>(
     `/customer/addresses/${encodeURIComponent(id)}`,
     payload,
   );
+  return normalizeAddress(res);
 }
 
 // 11. DELETE /customer/addresses/:id
@@ -322,18 +456,20 @@ export function deleteAddress(id: string): Promise<void> {
 }
 
 // 12. GET /customer/notification-preferences
-export function getNotificationPreferences(): Promise<NotificationPreferences> {
-  return get<NotificationPreferences>('/customer/notification-preferences');
+export async function getNotificationPreferences(): Promise<NotificationPreferences> {
+  const res = await get<unknown>('/customer/notification-preferences');
+  return normalizeNotificationPreferences(res);
 }
 
 // 13. PUT /customer/notification-preferences
-export function updateNotificationPreferences(
+export async function updateNotificationPreferences(
   prefs: Partial<NotificationPreferences>,
 ): Promise<NotificationPreferences> {
-  return put<NotificationPreferences>(
+  const res = await put<unknown>(
     '/customer/notification-preferences',
     prefs,
   );
+  return normalizeNotificationPreferences(res);
 }
 
 // 14. PUT /customer/language

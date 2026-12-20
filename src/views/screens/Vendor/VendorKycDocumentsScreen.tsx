@@ -1,15 +1,16 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
-  Image,
+  ActivityIndicator,
+  Alert,
   Platform,
   Pressable,
+  RefreshControl,
   ScrollView,
   StatusBar,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
-import { errorCodes, isErrorWithCode, pick, types } from '@react-native-documents/picker';
 import {
   ArrowLeft,
   FileText,
@@ -17,6 +18,26 @@ import {
   Upload,
 } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import AuthImage from '../../components/common/AuthImage';
+import StatusBanner from '../../components/common/StatusBanner';
+import {
+  deleteKycDocument,
+  getVendorErrorMessage,
+  getVendorStatus,
+  KYC_ALLOWED_MIME_TYPES,
+  KYC_MAX_BYTES,
+  submitKyc,
+  uploadKycDocument,
+  type VendorKycDocument,
+} from '../../../api/vendor';
+import {
+  pickCamera,
+  pickDocument,
+  pickImage,
+  type PickedFile,
+  validateFile,
+} from '../../../api/upload';
+import { fieldErrors, isApiError } from '../../../api/errors';
 
 const GREEN = '#007E3E';
 const INK_DARK = '#141414';
@@ -34,12 +55,48 @@ const BRICOLAGE_BOLD_WEIGHT = Platform.select<'700' | undefined>({
   default: undefined,
 });
 
-type PickedDoc = { name: string; size?: number | null; uri?: string };
+type PickedDoc = {
+  id?: string;
+  name: string;
+  size?: number | null;
+  uri?: string;
+  status?: string;
+  rejectionReason?: string | null;
+};
+
+function canDeleteDoc(status?: string): boolean {
+  const s = (status ?? 'draft').toLowerCase();
+  return s === 'draft' || s === 'rejected';
+}
+
+function mapDoc(
+  doc: VendorKycDocument | undefined,
+  fallbackReason?: string | null,
+): PickedDoc | null {
+  if (!doc) return null;
+  return {
+    id: doc.id,
+    name: doc.name,
+    size: doc.size,
+    uri: doc.url,
+    status: doc.status,
+    rejectionReason: doc.rejectionReason ?? fallbackReason ?? null,
+  };
+}
 
 function formatSize(bytes?: number | null): string {
   if (!bytes) return '';
   if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
+function docStatusLabel(doc: PickedDoc | null): string {
+  if (!doc) return 'PENDING';
+  const s = (doc.status ?? 'draft').toLowerCase();
+  if (s === 'approved') return 'APPROVED';
+  if (s === 'rejected') return 'REJECTED';
+  if (s === 'submitted') return 'SUBMITTED';
+  return 'READY';
 }
 
 export type VendorKycDocumentsScreenProps = {
@@ -53,34 +110,141 @@ export default function VendorKycDocumentsScreen({
 }: VendorKycDocumentsScreenProps) {
   const insets = useSafeAreaInsets();
 
-  const [gstFile, setGstFile] = useState<PickedDoc | null>({
-    name: 'GST_Certificate_2026.pdf',
-    size: 1.4 * 1024 * 1024,
-  });
+  const [gstFile, setGstFile] = useState<PickedDoc | null>(null);
   const [panFile, setPanFile] = useState<PickedDoc | null>(null);
+  const [kycStatus, setKycStatus] = useState<string>('draft');
+  const [overallReason, setOverallReason] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [uploadingType, setUploadingType] = useState<'gst' | 'pan' | null>(null);
+  const [deletingType, setDeletingType] = useState<'gst' | 'pan' | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [apiError, setApiError] = useState<string | null>(null);
   const [errors, setErrors] = useState<{ gst?: string; pan?: string }>({});
 
-  const pickDocument = async (onPicked: (doc: PickedDoc) => void) => {
+  const loadStatus = useCallback(async (isRefresh = false) => {
+    if (isRefresh) setRefreshing(true);
+    else setLoading(true);
+    setApiError(null);
     try {
-      const [file] = await pick({
-        allowMultiSelection: false,
-        type: [types.pdf, types.images],
-      });
-      if (file) {
-        onPicked({
-          name: file.name ?? 'Document',
-          size: file.size,
-          uri: file.uri,
-        });
-      }
+      const status = await getVendorStatus();
+      setKycStatus(status.kycStatus);
+      setOverallReason(status.rejectionReason ?? null);
+      const gstDoc = status.documents.find(d => d.type === 'gst');
+      const panDoc = status.documents.find(d => d.type === 'pan');
+      setGstFile(mapDoc(gstDoc, status.documentRejections.gst));
+      setPanFile(mapDoc(panDoc, status.documentRejections.pan));
     } catch (err) {
-      if (isErrorWithCode(err) && err.code === errorCodes.OPERATION_CANCELED) {
-        return;
+      setApiError(getVendorErrorMessage(err));
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadStatus(false);
+  }, [loadStatus]);
+
+  const handleUpload = async (docType: 'gst' | 'pan', file: PickedFile) => {
+    const validation = validateFile(file, {
+      maxSizeBytes: KYC_MAX_BYTES,
+      allowedTypes: KYC_ALLOWED_MIME_TYPES,
+    });
+    if (!validation.valid) {
+      setErrors(prev => ({
+        ...prev,
+        [docType]: validation.error || 'Only PDF, JPG, PNG up to 10MB allowed.',
+      }));
+      return;
+    }
+
+    setUploadingType(docType);
+    setApiError(null);
+    setErrors(prev => ({ ...prev, [docType]: undefined }));
+    try {
+      const existing = docType === 'gst' ? gstFile : panFile;
+      if (existing?.id && canDeleteDoc(existing.status)) {
+        await deleteKycDocument(existing.id).catch(() => {});
       }
+      const uploaded = await uploadKycDocument(docType, file);
+      const mapped = mapDoc(uploaded);
+      if (docType === 'gst') setGstFile(mapped);
+      else setPanFile(mapped);
+    } catch (err) {
+      setErrors(prev => ({ ...prev, [docType]: getVendorErrorMessage(err) }));
+    } finally {
+      setUploadingType(null);
     }
   };
 
-  const handleSave = () => {
+  const pickDocumentForType = (docType: 'gst' | 'pan') => {
+    if (uploadingType || submitting) return;
+    Alert.alert('Upload Document', 'Choose upload source', [
+      {
+        text: 'Camera (Scan)',
+        onPress: () => {
+          pickCamera()
+            .then(files => {
+              if (files[0]) handleUpload(docType, files[0]);
+            })
+            .catch(err => setApiError(getVendorErrorMessage(err)));
+        },
+      },
+      {
+        text: 'Photo Gallery',
+        onPress: () => {
+          pickImage()
+            .then(files => {
+              if (files[0]) handleUpload(docType, files[0]);
+            })
+            .catch(err => setApiError(getVendorErrorMessage(err)));
+        },
+      },
+      {
+        text: 'PDF / Files',
+        onPress: () => {
+          pickDocument({ allowMultiple: false })
+            .then(files => {
+              if (files[0]) handleUpload(docType, files[0]);
+            })
+            .catch(err => setApiError(getVendorErrorMessage(err)));
+        },
+      },
+      { text: 'Cancel', style: 'cancel' },
+    ]);
+  };
+
+  const handleRemove = async (docType: 'gst' | 'pan') => {
+    const existing = docType === 'gst' ? gstFile : panFile;
+    if (!existing) return;
+    if (!canDeleteDoc(existing.status)) {
+      setErrors(prev => ({
+        ...prev,
+        [docType]: 'Only draft or rejected documents can be deleted.',
+      }));
+      return;
+    }
+    if (!existing.id) {
+      if (docType === 'gst') setGstFile(null);
+      else setPanFile(null);
+      return;
+    }
+    setDeletingType(docType);
+    setApiError(null);
+    try {
+      await deleteKycDocument(existing.id);
+      if (docType === 'gst') setGstFile(null);
+      else setPanFile(null);
+    } catch (err) {
+      setApiError(getVendorErrorMessage(err));
+    } finally {
+      setDeletingType(null);
+    }
+  };
+
+  const handleSave = async () => {
+    if (submitting || uploadingType || deletingType) return;
     const nextErrors: { gst?: string; pan?: string } = {};
     if (!gstFile) {
       nextErrors.gst = 'Please upload GST Registration Certificate';
@@ -93,7 +257,34 @@ export default function VendorKycDocumentsScreen({
       return;
     }
     setErrors({});
-    onSave?.();
+    setApiError(null);
+    setSubmitting(true);
+    try {
+      await submitKyc();
+      onSave?.();
+    } catch (err) {
+      const mapped = fieldErrors(err);
+      const docErrors: { gst?: string; pan?: string } = {};
+      if (mapped.gst) docErrors.gst = mapped.gst;
+      if (mapped.pan) docErrors.pan = mapped.pan;
+
+      if (isApiError(err) && err.status === 422) {
+        const lower = err.message.toLowerCase();
+        if (!docErrors.gst && lower.includes('gst')) {
+          docErrors.gst = err.message;
+        }
+        if (!docErrors.pan && lower.includes('pan')) {
+          docErrors.pan = err.message;
+        }
+      }
+      if (Object.keys(docErrors).length > 0) {
+        setErrors(docErrors);
+      } else {
+        setApiError(getVendorErrorMessage(err));
+      }
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -119,111 +310,255 @@ export default function VendorKycDocumentsScreen({
       <ScrollView
         style={styles.scroll}
         contentContainerStyle={styles.scrollContent}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={() => loadStatus(true)}
+            tintColor={GREEN}
+            colors={[GREEN]}
+          />
+        }
         showsVerticalScrollIndicator={false}
       >
-        {/* ==================================================================
-            2. GST REGISTRATION CERTIFICATE CARD (342 x 123)
-           ================================================================== */}
-        <View style={styles.docCard}>
-          <View style={styles.docCardHeader}>
-            <Text style={styles.docCardTitle}>GST Registration Certificate</Text>
+        {kycStatus === 'rejected' ? (
+          <StatusBanner
+            message={
+              overallReason
+                ? `KYC Rejected: ${overallReason}`
+                : 'KYC Rejected. Please re-upload rejected documents and resubmit.'
+            }
+            variant="error"
+          />
+        ) : kycStatus === 'submitted' ? (
+          <StatusBanner
+            message="Verification pending — your documents are under review."
+            variant="warning"
+          />
+        ) : null}
 
-            {gstFile ? (
-              <View style={styles.readyBadge}>
-                <Text style={styles.readyBadgeText}>READY</Text>
-              </View>
-            ) : null}
+        {apiError ? (
+          <StatusBanner
+            message={apiError}
+            variant="error"
+            onRetry={() => loadStatus(false)}
+            onDismiss={() => setApiError(null)}
+          />
+        ) : null}
+
+        {loading ? (
+          <View style={{ paddingVertical: 40, alignItems: 'center' }}>
+            <ActivityIndicator size="small" color={GREEN} />
           </View>
+        ) : (
+          <>
+            {/* ==================================================================
+                2. GST REGISTRATION CERTIFICATE CARD (342 x 123)
+               ================================================================== */}
+            <View style={styles.docCard}>
+              <View style={styles.docCardHeader}>
+                <Text style={styles.docCardTitle}>GST Registration Certificate</Text>
 
-          {gstFile ? (
-            <View style={styles.fileRow}>
-              <View style={styles.fileIconBox}>
-                <FileText size={16} color={GREEN} strokeWidth={2} />
+                {gstFile ? (
+                  <View
+                    style={[
+                      styles.readyBadge,
+                      gstFile.status === 'rejected' && styles.rejectedBadge,
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.readyBadgeText,
+                        gstFile.status === 'rejected' && styles.rejectedBadgeText,
+                      ]}
+                    >
+                      {docStatusLabel(gstFile)}
+                    </Text>
+                  </View>
+                ) : null}
               </View>
 
-              <View style={styles.fileInfo}>
-                <Text style={styles.fileName} numberOfLines={1}>
-                  {gstFile.name}
-                </Text>
-                <Text style={styles.fileMeta} numberOfLines={1}>
-                  {formatSize(gstFile.size)} • Uploaded successfully
-                </Text>
-              </View>
+              {gstFile ? (
+                <View style={styles.fileRow}>
+                  <View style={styles.fileIconBox}>
+                    <FileText size={16} color={GREEN} strokeWidth={2} />
+                  </View>
 
+                  <View style={styles.fileInfo}>
+                    <Text style={styles.fileName} numberOfLines={1}>
+                      {gstFile.name}
+                    </Text>
+                    <Text style={styles.fileMeta} numberOfLines={1}>
+                      {formatSize(gstFile.size)}
+                      {formatSize(gstFile.size) ? ' • ' : ''}
+                      {gstFile.status === 'rejected'
+                        ? 'Rejected'
+                        : gstFile.status === 'approved'
+                          ? 'Approved'
+                          : 'Uploaded successfully'}
+                    </Text>
+                  </View>
+
+                  {canDeleteDoc(gstFile.status) ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="Remove GST certificate"
+                      disabled={deletingType === 'gst'}
+                      hitSlop={8}
+                      onPress={() => handleRemove('gst')}
+                      style={({ pressed }) => [styles.trashBtn, pressed && styles.pressed]}
+                    >
+                      {deletingType === 'gst' ? (
+                        <ActivityIndicator size="small" color="#3E3E3E" />
+                      ) : (
+                        <Trash2 size={16} color="#3E3E3E" strokeWidth={2} />
+                      )}
+                    </Pressable>
+                  ) : null}
+                </View>
+              ) : (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Upload GST certificate"
+                  disabled={uploadingType === 'gst'}
+                  onPress={() => pickDocumentForType('gst')}
+                  style={({ pressed }) => [
+                    styles.emptyDocRow,
+                    errors.gst && styles.frameError,
+                    pressed && styles.pressed,
+                  ]}
+                >
+                  {uploadingType === 'gst' ? (
+                    <ActivityIndicator size="small" color={GREEN} />
+                  ) : (
+                    <Upload size={16} color={GREEN} strokeWidth={2} />
+                  )}
+                  <Text style={styles.emptyDocText}>
+                    {uploadingType === 'gst'
+                      ? 'Uploading GST certificate...'
+                      : 'Tap to upload GST certificate'}
+                  </Text>
+                </Pressable>
+              )}
+              {gstFile?.rejectionReason ? (
+                <Text style={styles.errorText}>
+                  Reason: {gstFile.rejectionReason}
+                </Text>
+              ) : null}
+            </View>
+            {errors.gst ? <Text style={styles.errorText}>{errors.gst}</Text> : null}
+
+            {/* ==================================================================
+                3. COMPANY PAN CARD UPLOAD CARD (342 x 146)
+               ================================================================== */}
+            <Text style={styles.fieldLabel}>Company Pan Card</Text>
+
+            {panFile && panFile.status === 'rejected' && (
+              <StatusBanner
+                message={
+                  panFile.rejectionReason
+                    ? `PAN Rejected: ${panFile.rejectionReason}`
+                    : 'PAN Card rejected — tap below to re-upload'
+                }
+                variant="error"
+              />
+            )}
+
+            {panFile && canDeleteDoc(panFile.status) ? (
+              <View style={styles.docCard}>
+                <View style={styles.docCardHeader}>
+                  <Text style={styles.docCardTitle}>Company Pan Card</Text>
+                  <View
+                    style={[
+                      styles.readyBadge,
+                      panFile.status === 'rejected' && styles.rejectedBadge,
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.readyBadgeText,
+                        panFile.status === 'rejected' && styles.rejectedBadgeText,
+                      ]}
+                    >
+                      {docStatusLabel(panFile)}
+                    </Text>
+                  </View>
+                </View>
+                <View style={styles.fileRow}>
+                  <View style={styles.fileIconBox}>
+                    <FileText size={16} color={GREEN} strokeWidth={2} />
+                  </View>
+                  <View style={styles.fileInfo}>
+                    <Text style={styles.fileName} numberOfLines={1}>
+                      {panFile.name}
+                    </Text>
+                    <Text style={styles.fileMeta} numberOfLines={1}>
+                      {formatSize(panFile.size)}
+                      {formatSize(panFile.size) ? ' • ' : ''}
+                      {panFile.status === 'rejected'
+                        ? 'Rejected'
+                        : 'Uploaded successfully'}
+                    </Text>
+                  </View>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Remove PAN card"
+                    disabled={deletingType === 'pan'}
+                    hitSlop={8}
+                    onPress={() => handleRemove('pan')}
+                    style={({ pressed }) => [styles.trashBtn, pressed && styles.pressed]}
+                  >
+                    {deletingType === 'pan' ? (
+                      <ActivityIndicator size="small" color="#3E3E3E" />
+                    ) : (
+                      <Trash2 size={16} color="#3E3E3E" strokeWidth={2} />
+                    )}
+                  </Pressable>
+                </View>
+              </View>
+            ) : (
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel="Remove GST certificate"
-                hitSlop={8}
-                onPress={() => setGstFile(null)}
-                style={({ pressed }) => [styles.trashBtn, pressed && styles.pressed]}
+                accessibilityLabel="Upload company PAN card"
+                disabled={uploadingType === 'pan' || (Boolean(panFile) && !canDeleteDoc(panFile?.status))}
+                onPress={() => pickDocumentForType('pan')}
+                style={({ pressed }) => [
+                  styles.uploadCard,
+                  errors.pan && styles.frameError,
+                  pressed && styles.uploadCardPressed,
+                ]}
               >
-                <Trash2 size={16} color="#3E3E3E" strokeWidth={2} />
+                {panFile?.uri ? (
+                  <AuthImage
+                    source={{ uri: panFile.uri }}
+                    style={styles.uploadPreviewImage}
+                    resizeMode="cover"
+                  />
+                ) : null}
+
+                <View style={styles.uploadIconCircle}>
+                  {uploadingType === 'pan' ? (
+                    <ActivityIndicator size="small" color={GREEN} />
+                  ) : (
+                    <Upload size={18} color={GREEN} strokeWidth={2.2} />
+                  )}
+                </View>
+
+                {panFile ? (
+                  <Text style={styles.uploadFileText} numberOfLines={1}>
+                    {panFile.name} ({docStatusLabel(panFile)})
+                  </Text>
+                ) : null}
+
+                <Text style={styles.uploadHint}>
+                  {uploadingType === 'pan'
+                    ? 'Uploading...'
+                    : 'Supports PDF, JPG, PNG up to 10MB'}
+                </Text>
               </Pressable>
-            </View>
-          ) : (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Upload GST certificate"
-              onPress={() =>
-                pickDocument((doc) => {
-                  setGstFile(doc);
-                  setErrors((prev) => ({ ...prev, gst: undefined }));
-                })
-              }
-              style={({ pressed }) => [
-                styles.emptyDocRow,
-                errors.gst && styles.frameError,
-                pressed && styles.pressed,
-              ]}
-            >
-              <Upload size={16} color={GREEN} strokeWidth={2} />
-              <Text style={styles.emptyDocText}>Tap to upload GST certificate</Text>
-            </Pressable>
-          )}
-        </View>
-        {errors.gst ? <Text style={styles.errorText}>{errors.gst}</Text> : null}
-
-        {/* ==================================================================
-            3. COMPANY PAN CARD UPLOAD CARD (342 x 146)
-           ================================================================== */}
-        <Text style={styles.fieldLabel}>Company Pan Card</Text>
-
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Upload company PAN card"
-          onPress={() =>
-            pickDocument((doc) => {
-              setPanFile(doc);
-              setErrors((prev) => ({ ...prev, pan: undefined }));
-            })
-          }
-          style={({ pressed }) => [
-            styles.uploadCard,
-            errors.pan && styles.frameError,
-            pressed && styles.uploadCardPressed,
-          ]}
-        >
-          {panFile?.uri ? (
-            <Image
-              source={{ uri: panFile.uri }}
-              style={styles.uploadPreviewImage}
-              resizeMode="cover"
-            />
-          ) : null}
-
-          <View style={styles.uploadIconCircle}>
-            <Upload size={18} color={GREEN} strokeWidth={2.2} />
-          </View>
-
-          {panFile ? (
-            <Text style={styles.uploadFileText} numberOfLines={1}>
-              {panFile.name}
-            </Text>
-          ) : null}
-
-          <Text style={styles.uploadHint}>Supports PDF, JPG, PNG up to 10MB</Text>
-        </Pressable>
-        {errors.pan ? <Text style={styles.errorText}>{errors.pan}</Text> : null}
+            )}
+            {errors.pan ? <Text style={styles.errorText}>{errors.pan}</Text> : null}
+          </>
+        )}
       </ScrollView>
 
       {/* ==================================================================
@@ -233,10 +568,22 @@ export default function VendorKycDocumentsScreen({
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Save changes"
+          accessibilityState={{ disabled: submitting || loading || Boolean(uploadingType), busy: submitting }}
+          disabled={submitting || loading || Boolean(uploadingType)}
           onPress={handleSave}
-          style={({ pressed }) => [styles.saveBtn, pressed && styles.pressed]}
+          style={({ pressed }) => [
+            styles.saveBtn,
+            (submitting || loading || Boolean(uploadingType)) && { opacity: 0.7 },
+            pressed && !submitting && styles.pressed,
+          ]}
         >
-          <Text style={styles.saveBtnText}>Save Changes</Text>
+          {submitting ? (
+            <ActivityIndicator size="small" color="#FFFFFF" />
+          ) : (
+            <Text style={styles.saveBtnText}>
+              {kycStatus === 'rejected' ? 'Resubmit KYC' : 'Save Changes'}
+            </Text>
+          )}
         </Pressable>
       </View>
     </View>
@@ -330,6 +677,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  rejectedBadge: {
+    backgroundColor: '#FEE2E2',
+  },
   readyBadgeText: {
     fontFamily: 'Manrope',
     fontWeight: '700',
@@ -338,6 +688,9 @@ const styles = StyleSheet.create({
     letterSpacing: 0.4,
     color: GREEN,
     includeFontPadding: false,
+  },
+  rejectedBadgeText: {
+    color: '#B91C1C',
   },
 
   fileRow: {

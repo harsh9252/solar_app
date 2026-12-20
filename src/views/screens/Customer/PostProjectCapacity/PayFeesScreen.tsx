@@ -1,5 +1,6 @@
 import React from 'react';
 import {
+  ActivityIndicator,
   Pressable,
   ScrollView,
   StatusBar,
@@ -18,6 +19,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useSettings } from '../../../../controllers/SettingsContext';
 import { formatINR } from '../../../../utils/format';
+import StatusBanner from '../../../components/common/StatusBanner';
 import {
   POST_REQUIREMENT_HEADER_TOP,
   POST_REQUIREMENT_HEADING,
@@ -41,6 +43,10 @@ export type PayFeesScreenProps = {
   onEditLocation?: () => void;
   onEditSpecifications?: () => void;
   onEditDocuments?: () => void;
+  loading?: boolean;
+  error?: string | null;
+  onDismissError?: () => void;
+  submitLabel?: string;
   locationTitle?: string;
   locationSubtitle?: string;
   systemTitle?: string;
@@ -103,38 +109,24 @@ function DetailRow({
   );
 }
 
-const DEFAULT_DOCUMENTS: DocumentItem[] = [
-  {
-    name: 'electricity_bill_may.pdf',
-    size: '2.4 MB • Uploaded successfully',
-  },
-  {
-    name: 'electricity_bill_june.pdf',
-    size: '2.4 MB • Uploaded successfully',
-  },
-  {
-    name: 'electricity_bill_july.pdf',
-    size: '2.4 MB • Uploaded successfully',
-  },
-];
-
-const DEFAULT_NOTES =
-  'Ut vel tincidunt lorem. Duis urna lacus, pharetra sed interdum nec, volutpat condimentum felis. Ut justo ipsum, sodales a dictum id, faucibus nec quam.';
-
 export default function PayFeesScreen({
   onBack,
   onPayNow,
   onEditLocation,
   onEditSpecifications,
   onEditDocuments,
-  locationTitle = 'Cape Town, Western Cape',
-  locationSubtitle = 'Atlantic Seaboard Region',
+  loading = false,
+  error = null,
+  onDismissError,
+  submitLabel = 'Pay Now',
+  locationTitle = '',
+  locationSubtitle = '',
   systemTitle = 'Solar Panels',
-  systemSubtitle = 'Generate clean electricity from sunlight',
+  systemSubtitle = 'Selected solar solution',
   propertyTitle = 'Residential Property',
-  propertySubtitle = 'Single family household setup',
-  documents = DEFAULT_DOCUMENTS,
-  notes = DEFAULT_NOTES,
+  propertySubtitle = 'Property category',
+  documents = [],
+  notes = '',
   amount,
 }: PayFeesScreenProps) {
   const insets = useSafeAreaInsets();
@@ -162,16 +154,31 @@ export default function PayFeesScreen({
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
       >
+        {error ? (
+          <StatusBanner
+            message={error}
+            variant="error"
+            onDismiss={onDismissError}
+          />
+        ) : null}
+
         <Text style={styles.heading}>
           Review your project{'\n'}requirements & pay fees
         </Text>
+
+        {resolvedFee !== null && resolvedFee !== undefined ? (
+          <StatusBanner
+            message={`${formatINR(resolvedFee)} will be charged for capacity estimation (fee status: pending).`}
+            variant="info"
+          />
+        ) : null}
 
         {/* Location Card */}
         <Card label="LOCATION" onEdit={onEditLocation}>
           <DetailRow
             icon={MapPin}
-            title={locationTitle}
-            subtitle={locationSubtitle}
+            title={locationTitle || 'Location not selected'}
+            subtitle={locationSubtitle || undefined}
           />
         </Card>
 
@@ -192,14 +199,22 @@ export default function PayFeesScreen({
 
         {/* Documents Card */}
         <Card label="DOCUMENTS" onEdit={onEditDocuments}>
-          {documents.map((doc, index) => (
+          {documents.length === 0 ? (
             <DetailRow
-              key={`${doc.name}-${index}`}
               icon={FileText}
-              title={doc.name}
-              subtitle={doc.size || '2.4 MB • Uploaded successfully'}
+              title="No documents uploaded"
+              subtitle="Tap Edit to upload photos & electricity bills"
             />
-          ))}
+          ) : (
+            documents.map((doc, index) => (
+              <DetailRow
+                key={`${doc.name}-${index}`}
+                icon={FileText}
+                title={doc.name}
+                subtitle={doc.size || 'Attached'}
+              />
+            ))
+          )}
 
           {notes ? (
             <>
@@ -225,12 +240,22 @@ export default function PayFeesScreen({
           <Text style={styles.amountValue}>{displayAmount}</Text>
         </View>
         <Pressable
-          accessibilityLabel="Pay Now"
+          accessibilityLabel={submitLabel}
           accessibilityRole="button"
+          accessibilityState={{ disabled: loading, busy: loading }}
+          disabled={loading}
           onPress={onPayNow}
-          style={({ pressed }) => [styles.payButton, pressed && styles.pressed]}
+          style={({ pressed }) => [
+            styles.payButton,
+            loading && styles.payButtonDisabled,
+            pressed && !loading && styles.pressed,
+          ]}
         >
-          <Text style={styles.payText}>Pay Now</Text>
+          {loading ? (
+            <ActivityIndicator size="small" color="#FFFFFF" />
+          ) : (
+            <Text style={styles.payText}>{submitLabel}</Text>
+          )}
         </Pressable>
       </View>
     </View>
@@ -375,6 +400,9 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.16,
     shadowRadius: 10,
     elevation: 6,
+  },
+  payButtonDisabled: {
+    opacity: 0.65,
   },
   payText: {
     fontFamily: 'Manrope',

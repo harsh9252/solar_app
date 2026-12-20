@@ -12,6 +12,13 @@ import {
 import { ArrowLeft } from 'lucide-react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import AppButton from '../../components/common/AppButton';
+import StatusBanner from '../../components/common/StatusBanner';
+import {
+  getVendorErrorMessage,
+  IFSC_REGEX,
+  updateOnboardingBank,
+} from '../../../api/vendor';
+import { fieldErrors } from '../../../api/errors';
 
 const GREEN = '#007E3E';
 
@@ -32,7 +39,7 @@ function isValidAccountNumber(v: string) {
 }
 function isValidIfsc(v: string) {
   // 4 letters + 0 + 6 alphanumeric (e.g. ICIC0001234)
-  return /^[A-Z]{4}0[A-Z0-9]{6}$/.test(v.trim().toUpperCase());
+  return IFSC_REGEX.test(v.trim().toUpperCase());
 }
 function isNameValid(v: string) {
   return /^[\p{L}\s.'-]+$/u.test(v.trim());
@@ -87,6 +94,7 @@ function FieldInput({
       >
         <TextInput
           ref={resolvedRef}
+          accessibilityLabel={label}
           style={styles.input}
           value={value}
           onChangeText={onChangeText}
@@ -135,6 +143,8 @@ export default function BankAccountScreen({
   const [ifscCode, setIfscCode] = useState('');
   const [bankName, setBankName] = useState('');
   const [errors, setErrors] = useState<FieldErrors>({});
+  const [submitting, setSubmitting] = useState(false);
+  const [apiError, setApiError] = useState<string | null>(null);
 
   const clearError = (field: string) =>
     setErrors(prev => ({ ...prev, [field]: undefined }));
@@ -183,7 +193,8 @@ export default function BankAccountScreen({
     return e;
   };
 
-  const handleContinue = () => {
+  const handleContinue = async () => {
+    if (submitting) return;
     Keyboard.dismiss();
     const errs = validate();
     if (Object.keys(errs).length > 0) {
@@ -191,12 +202,43 @@ export default function BankAccountScreen({
       return;
     }
     setErrors({});
-    onContinue?.({
+    setApiError(null);
+    setSubmitting(true);
+
+    const payload: BankAccountDetails = {
       accountNumber: accountNumber.trim(),
       accountHolderName: accountHolderName.trim(),
       ifscCode: ifscCode.trim().toUpperCase(),
       bankName: bankName.trim(),
-    });
+    };
+
+    try {
+      await updateOnboardingBank(payload);
+      onContinue?.(payload);
+    } catch (err) {
+      const mapped = fieldErrors(err);
+      const nextErrors: FieldErrors = {};
+      if (mapped.accountNumber || mapped.account_number) {
+        nextErrors.accountNumber = mapped.accountNumber ?? mapped.account_number;
+      }
+      if (mapped.accountHolderName || mapped.account_holder_name || mapped.holderName) {
+        nextErrors.accountHolderName =
+          mapped.accountHolderName ?? mapped.account_holder_name ?? mapped.holderName;
+      }
+      if (mapped.ifscCode || mapped.ifsc_code || mapped.ifsc) {
+        nextErrors.ifscCode = mapped.ifscCode ?? mapped.ifsc_code ?? mapped.ifsc;
+      }
+      if (mapped.bankName || mapped.bank_name) {
+        nextErrors.bankName = mapped.bankName ?? mapped.bank_name;
+      }
+      if (Object.keys(nextErrors).length > 0) {
+        setErrors(nextErrors);
+      } else {
+        setApiError(getVendorErrorMessage(err));
+      }
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -314,12 +356,24 @@ export default function BankAccountScreen({
         </View>
       </View>
 
+      {apiError ? (
+        <View style={{ paddingHorizontal: 20, paddingBottom: 8 }}>
+          <StatusBanner
+            message={apiError}
+            variant="error"
+            onDismiss={() => setApiError(null)}
+          />
+        </View>
+      ) : null}
+
       {/* Footer */}
       <View style={styles.footer}>
         <AppButton
           accessibilityLabel="Continue"
           height={48}
           title="Continue"
+          loading={submitting}
+          disabled={submitting}
           onPress={handleContinue}
         />
       </View>

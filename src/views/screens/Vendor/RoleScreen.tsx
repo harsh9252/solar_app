@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Platform,
   Pressable,
@@ -17,7 +17,13 @@ import {
 } from 'lucide-react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import AppButton from '../../components/common/AppButton';
+import StatusBanner from '../../components/common/StatusBanner';
 import { useLanguage } from '../../../i18n/LanguageContext';
+import {
+  getCachedVendorStatus,
+  getVendorErrorMessage,
+  setBusinessType,
+} from '../../../api/vendor';
 
 const GREEN = '#007E3E';
 
@@ -82,7 +88,36 @@ export default function RoleScreen({
   onBack,
 }: RoleScreenProps) {
   const { t } = useLanguage();
-  const [selected, setSelected] = useState<VendorProfile>('manufacturer');
+  const [selected, setSelected] = useState<VendorProfile>(() => {
+    const bt = getCachedVendorStatus()?.businessType;
+    if (bt === 'installer') return 'manufacturer';
+    if (bt === 'distributor' || bt === 'dealer' || bt === 'epc') return bt;
+    return 'manufacturer';
+  });
+  const [submitting, setSubmitting] = useState(false);
+  const [apiError, setApiError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const bt = getCachedVendorStatus()?.businessType;
+    if (bt === 'installer') setSelected('manufacturer');
+    else if (bt === 'distributor' || bt === 'dealer' || bt === 'epc') {
+      setSelected(bt);
+    }
+  }, []);
+
+  const handleContinue = async () => {
+    if (submitting) return;
+    setSubmitting(true);
+    setApiError(null);
+    try {
+      await setBusinessType(selected);
+      onContinue?.(selected);
+    } catch (err) {
+      setApiError(getVendorErrorMessage(err));
+    } finally {
+      setSubmitting(false);
+    }
+  };
 
   return (
     <SafeAreaView edges={['top', 'bottom']} style={styles.safeArea}>
@@ -121,7 +156,10 @@ export default function RoleScreen({
                 key={key}
                 accessibilityRole="radio"
                 accessibilityState={{ selected: isSelected }}
-                onPress={() => setSelected(key)}
+                onPress={() => {
+                  setSelected(key);
+                  setApiError(null);
+                }}
                 style={({ pressed }) => [
                   styles.card,
                   isSelected && styles.cardSelected,
@@ -149,6 +187,14 @@ export default function RoleScreen({
             );
           })}
         </View>
+        {apiError ? (
+          <StatusBanner
+            message={apiError}
+            variant="error"
+            onDismiss={() => setApiError(null)}
+            style={{ marginTop: 14 }}
+          />
+        ) : null}
       </ScrollView>
 
       {/* Footer button */}
@@ -157,7 +203,9 @@ export default function RoleScreen({
           accessibilityLabel={t('continue')}
           height={48}
           title={t('continue')}
-          onPress={() => onContinue?.(selected)}
+          loading={submitting}
+          disabled={submitting}
+          onPress={handleContinue}
         />
       </View>
     </SafeAreaView>

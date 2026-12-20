@@ -18,7 +18,6 @@ import {
   Globe,
   HelpCircle,
   Home,
-  MessageSquare,
   Plus,
   User,
 } from 'lucide-react-native';
@@ -33,8 +32,10 @@ import ContactUsScreen from './ContactUsScreen';
 import TermsAndConditionsScreen from './TermsAndConditionsScreen';
 import MaintenanceActive from './Annual Maintenance/MaintenanceActive';
 import AuthImage from '../../components/common/AuthImage';
+import ChatTabIcon from '../../components/common/ChatTabIcon';
 import { getProfile } from '../../../api/customer';
 import { useLanguage } from '../../../i18n/LanguageContext';
+import { TRANSLATIONS } from '../../../i18n/translations';
 
 const GREEN_GRAD_START = '#16B464';
 const GREEN_GRAD_END = '#007E3E';
@@ -168,7 +169,9 @@ export default function CustomerProfileScreen({
         if (resolvedEmail) setCurrentEmail(resolvedEmail);
         if (resolvedPhone) setCurrentPhone(resolvedPhone);
         if (resolvedAvatar) setCurrentAvatarUrl(resolvedAvatar);
-        if (profile.language) setLanguage(profile.language);
+        if (profile.language && TRANSLATIONS[profile.language]) {
+          setLanguage(profile.language);
+        }
         onUpdateProfile?.({
           name: resolvedName || userName,
           email: resolvedEmail || userEmail,
@@ -245,6 +248,15 @@ export default function CustomerProfileScreen({
         initialPhone={currentPhone}
         initialAvatarUrl={currentAvatarUrl}
         onBack={() => setViewingPersonalInfo(false)}
+        onAvatarChange={(nextAvatarUrl) => {
+          setCurrentAvatarUrl(nextAvatarUrl);
+          onUpdateProfile?.({
+            name: currentName,
+            email: currentEmail,
+            phone: currentPhone,
+            avatarUrl: nextAvatarUrl,
+          });
+        }}
         onSave={(data) => {
           setCurrentName(data.name);
           setCurrentEmail(data.email);
@@ -605,7 +617,7 @@ export default function CustomerProfileScreen({
           onPress={onOpenChats}
           style={({ pressed }) => [styles.tabItem, pressed && styles.pressed]}
         >
-          <MessageSquare size={20} color="#8F9188" strokeWidth={1.9} />
+          <ChatTabIcon color="#8F9188" size={20} strokeWidth={1.9} />
         </Pressable>
 
         {/* Profile (ACTIVE TAB - 5th Item) */}

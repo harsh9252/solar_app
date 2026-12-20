@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Platform,
   Pressable,
@@ -7,22 +7,21 @@ import {
   StyleSheet,
   Text,
   View,
+  ActivityIndicator,
 } from 'react-native';
-import { ArrowLeft, Plus, Sun } from 'lucide-react-native';
+import { ArrowLeft } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import Svg, { Defs, RadialGradient, Rect, Stop } from 'react-native-svg';
-import ContractDetailsScreen from './ContractDetailsScreen';
-import MaintenancePending from './MaintenancePending';
+import { getMyAmcRequirements } from '../../../../api/amc';
+import { ApiError } from '../../../../api/errors';
 
 const GREEN = '#007E3E';
+const INK_DARK = '#3E3E3E';
 const MUTED_GRAY = '#787A76';
 const BORDER_LIGHT = '#E5E5E5';
-const BORDER_DIVIDER = '#F0F0F0';
-const NAVY = '#153B73';
 
 const BRICOLAGE_BOLD_FONT = Platform.select({
   android: 'BricolageGrotesque-Bold',
-  ios: 'Bricolage Grotesque',
+  ios: 'BricolageGrotesque',
   default: 'Bricolage Grotesque',
 });
 
@@ -31,80 +30,71 @@ const BRICOLAGE_BOLD_WEIGHT = Platform.select<'700' | undefined>({
   default: undefined,
 });
 
-const BRICOLAGE_EXTRABOLD_WEIGHT = Platform.select<'800' | undefined>({
-  ios: '800',
-  default: undefined,
-});
+export type MaintenanceTab = 'pending' | 'active' | 'expired';
 
-export interface ExpiredContractItem {
+export interface MaintenanceContractItem {
   id: string;
   title: string;
+  subtitle?: string;
   planName: string;
   validity: string;
+  nextVisit: string;
   visitsConsumed: number;
   totalVisits: number;
+  status: MaintenanceTab;
+  bidsCount?: number;
+  bidsText?: string;
+  badgeText?: string;
+  price?: string;
+  iconType?: 'battery' | 'solar';
 }
 
-const DEFAULT_EXPIRED_CONTRACTS: ExpiredContractItem[] = [
-  {
-    id: 'e1',
-    title: 'Solar Array - 10 kW',
-    planName: 'Premium Plan',
-    validity: 'Valid: June 1, 2025 - May 31, 2026',
-    visitsConsumed: 6,
-    totalVisits: 6,
-  },
-  {
-    id: 'e2',
-    title: 'Solar Array - 10 kW',
-    planName: 'Premium Plan',
-    validity: 'Valid: June 1, 2025 - May 31, 2026',
-    visitsConsumed: 6,
-    totalVisits: 6,
-  },
-];
-
-export type MaintenanceExpiredScreenProps = {
-  contracts?: ExpiredContractItem[];
+export type MaintenanceExpiredProps = {
   onBack?: () => void;
   onPostNewContract?: () => void;
-  onTabChange?: (tab: 'pending' | 'active' | 'expired') => void;
-  onSelectContract?: (contract: ExpiredContractItem) => void;
+  onSelectContract?: (contract: MaintenanceContractItem) => void;
 };
 
 export default function MaintenanceExpiredScreen({
-  contracts = DEFAULT_EXPIRED_CONTRACTS,
   onBack,
   onPostNewContract,
-  onTabChange,
   onSelectContract,
-}: MaintenanceExpiredScreenProps) {
+}: MaintenanceExpiredProps) {
   const insets = useSafeAreaInsets();
-  const [selectedContract, setSelectedContract] = useState<ExpiredContractItem | null>(null);
-  const [viewingPostContract, setViewingPostContract] = useState(false);
+  const [requirements, setRequirements] = useState<MaintenanceContractItem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
-  if (viewingPostContract) {
-    return (
-      <MaintenancePending
-        onBack={() => setViewingPostContract(false)}
-        onAddNewProject={() => onPostNewContract?.()}
-      />
-    );
-  }
+  // Fetch requirements on mount
+  useEffect(() => {
+    async function fetchRequirements() {
+      setLoading(true);
+      setError(null);
+      try {
+        const result = await getMyAmcRequirements();
+        if (result.success && result.requirements) {
+          // Filter for expired status
+          const expired = result.requirements.filter(
+            (req) => req.status === 'expired'
+          );
+          setRequirements(expired);
+        }
+      } catch (err: any) {
+        console.error('Failed to fetch AMC requirements:', err);
+        setError(err.message || 'Failed to load AMC requirements');
+      } finally {
+        setLoading(false);
+      }
+    }
+    fetchRequirements();
+  }, []);
 
-  if (selectedContract) {
+  if (loading) {
     return (
-      <ContractDetailsScreen
-        contractId="DSP-09397"
-        projectName="Green Villa Rooftop"
-        planName={selectedContract.planName}
-        statusBadge="EXPIRED"
-        validity="June 1, 2025 – May 31, 2026"
-        amcId="AMC-2025-0042"
-        visitsConsumed={selectedContract.visitsConsumed}
-        totalVisits={selectedContract.totalVisits}
-        onBack={() => setSelectedContract(null)}
-      />
+      <View style={styles.root}>
+        <StatusBar barStyle="light-content" />
+        <ActivityIndicator size="large" color="#007E3E" />
+      </View>
     );
   }
 
@@ -113,204 +103,129 @@ export default function MaintenanceExpiredScreen({
       <StatusBar barStyle="light-content" />
 
       {/* ==================================================================
-          1. HEADER BLOCK (width: 390, height: 222, background: #111111)
-         ================================================================== */}
-      <View
-        style={[
-          styles.headerBlock,
-          {
-            paddingTop: insets.top,
-          },
-        ]}
-      >
-        {/* Top Header Navigation Row */}
+          1. HEADER BLOCK
+         ================================================================== */
+      <View style={styles.headerBlock}>
         <View style={styles.headerContentRow}>
-          {/* Back trigger box: width: 34, height: 34, radius: 34px, bg: #FFFFFF14 */}
           <Pressable
             accessibilityLabel="Back"
             accessibilityRole="button"
             onPress={onBack}
-            style={({ pressed }) => [
-              styles.backButtonBox,
-              pressed && styles.pressed,
-            ]}
+            style={({ pressed }) => [styles.backButtonBox, pressed && styles.pressed]}
           >
             <ArrowLeft size={18} color="#FFFFFF" strokeWidth={2.4} />
           </Pressable>
 
-          {/* Title: Annual Maintenance Contract (Bricolage Grotesque, 800 ExtraBold, 24px, #FFFFFF) */}
-          <Text style={styles.headerTitle}>
-            Annual Maintenance{'\n'}Contract
-          </Text>
-        </View>
-
-        {/* ==================================================================
-            COMPONENT-1: Post a New Contract Button
-            layout: width: 342, height: 53, border-radius: 42px
-            background: radial-gradient(50% 50% at 50% 50%, #FFE2AB 0%, #F7B53A 100%)
-            box-shadow: 0px 0px 6.5px 0px #EAA018
-           ================================================================== */}
-        <View style={styles.postContractWrap}>
-          <Pressable
-            accessibilityLabel="Post a New Contract"
-            accessibilityRole="button"
-            onPress={() => {
-              setViewingPostContract(true);
-              onPostNewContract?.();
-            }}
-            style={({ pressed }) => [
-              styles.postContractBtn,
-              pressed && styles.pressed,
-            ]}
-          >
-            {/* Radial Gradient SVG Background */}
-            <View
-              style={[StyleSheet.absoluteFill, styles.radialGradWrap]}
-              pointerEvents="none"
-            >
-              <Svg width="100%" height="100%">
-                <Defs>
-                  <RadialGradient
-                    id="goldRadialExpired"
-                    cx="50%"
-                    cy="50%"
-                    r="50%"
-                    fx="50%"
-                    fy="50%"
-                  >
-                    <Stop offset="0%" stopColor="#FFE2AB" stopOpacity={1} />
-                    <Stop offset="100%" stopColor="#F7B53A" stopOpacity={1} />
-                  </RadialGradient>
-                </Defs>
-                <Rect width="100%" height="100%" fill="url(#goldRadialExpired)" />
-              </Svg>
-            </View>
-
-            {/* Button Inner Content */}
-            <View style={styles.postContractContent}>
-              <Plus size={18} color="#1F2937" strokeWidth={2.6} />
-              <Text style={styles.postContractText}>Post a New Contract</Text>
-            </View>
-          </Pressable>
+          <Text style={styles.headerTitle}>Expired Contracts</Text>
         </View>
       </View>
 
       {/* ==================================================================
-          2. FILTER TABS (Pending | Active | Expired)
-          layout: width: 85, height: 35, border-radius: 100px, padding: 8px 16px
-         ================================================================== */}
-      <View style={styles.filterTabsRow}>
-        {/* Pending Tab */}
-        <Pressable
-          accessibilityLabel="Pending contracts"
-          accessibilityRole="tab"
-          accessibilityState={{ selected: false }}
-          onPress={() => onTabChange?.('pending')}
-          style={({ pressed }) => [
-            styles.filterTabInactive,
-            pressed && styles.pressed,
-          ]}
-        >
-          <Text style={styles.filterTabTextInactive}>Pending</Text>
-        </Pressable>
-
-        {/* Active Tab */}
-        <Pressable
-          accessibilityLabel="Active contracts"
-          accessibilityRole="tab"
-          accessibilityState={{ selected: false }}
-          onPress={() => onTabChange?.('active')}
-          style={({ pressed }) => [
-            styles.filterTabInactive,
-            pressed && styles.pressed,
-          ]}
-        >
-          <Text style={styles.filterTabTextInactive}>Active</Text>
-        </Pressable>
-
-        {/* Expired Tab (Active: width: 85, height: 35, bg: #007E3E, shadow #0D7C5F33) */}
-        <Pressable
-          accessibilityLabel="Expired contracts"
-          accessibilityRole="tab"
-          accessibilityState={{ selected: true }}
-          onPress={() => onTabChange?.('expired')}
-          style={({ pressed }) => [
-            styles.filterTabActive,
-            pressed && styles.pressed,
-          ]}
-        >
-          <Text style={styles.filterTabTextActive}>Expired</Text>
-        </Pressable>
-      </View>
-
-      {/* ==================================================================
-          3. EXPIRED CONTRACT CARDS LIST (width: 336, height: 182, gap: 12px)
-         ================================================================== */}
-      <ScrollView
-        style={styles.scroll}
-        contentContainerStyle={[
-          styles.scrollContent,
-          { paddingBottom: insets.bottom + 24 },
-        ]}
-        showsVerticalScrollIndicator={false}
-      >
-        <View style={styles.cardsContainer}>
-          {contracts.map((item) => (
-            <Pressable
-              key={item.id}
-              accessibilityRole="button"
-              accessibilityLabel={`${item.title}, ${item.planName}`}
-              onPress={() => {
-                setSelectedContract(item);
-                onSelectContract?.(item);
-              }}
-              style={({ pressed }) => [
-                styles.expiredCard,
-                pressed && styles.pressed,
-              ]}
-            >
-              {/* Left Accent Strip (#153B73) */}
-              <View style={styles.leftAccentStrip} />
-
-              <View style={styles.cardInner}>
-                {/* Top Row: Icon Box + Title + Subtitle */}
-                <View style={styles.cardTopRow}>
-                  <View style={styles.sunIconBox}>
-                    <Sun size={24} color={NAVY} strokeWidth={2.2} />
-                  </View>
-
-                  <View style={styles.titleCol}>
-                    <Text style={styles.cardTitle}>{item.title}</Text>
-                    <Text style={styles.cardSubtitle}>{item.planName}</Text>
-                  </View>
+          2. REQUIREMENTS LIST
+         ================================================================== */
+      {requirements.length > 0 ? (
+        <View style={styles.requirementsList}>
+          {requirements.map((req) => (
+            <View key={req.id} style={styles.requirementItem}>
+              <View style={styles.requirementTopRow}>
+                <View style={styles.requirementIcon}>
+                  {req.iconType === 'battery' ? (
+                    <Svg
+                      width={24}
+                      height={24}
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="#153B73"
+                      strokeWidth={2}
+                    >
+                      <Path
+                        d="M6 5H4C3.44772 5 3 5.44772 3 6V18C3 18.5523 3.44772 19 4 19H6"
+                        stroke="#153B73"
+                        strokeWidth={2.2}
+                        strokeLinecap="round"
+                      />
+                      <Path
+                        d="M18 5H20C20.5523 5 21 5.44772 21 6V18C21 18.5523 20.5523 19 20 19H18"
+                        stroke="#153B73"
+                        strokeWidth={2.2}
+                        strokeLinecap="round"
+                      />
+                      <Path
+                        d="M13 6.5L8.5 13.5H13.5L11 18"
+                        stroke="#153B73"
+                        strokeWidth={2}
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                    </Svg>
+                  ) : (
+                    <Svg
+                      width={24}
+                      height={24}
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="#153B73"
+                      strokeWidth={2}
+                    >
+                      <Path
+                        d="M6 5H4C3.44772 5 3 5.44772 3 6V18C3 18.5523 3.44772 19 4 19H6"
+                        stroke="#153B73"
+                        strokeWidth={2.2}
+                        strokeLinecap="round"
+                      />
+                      <Path
+                        d="M18 5H20C20.5523 5 21 5.44772 21 6V18C21 18.5523 20.5523 19 20 19H18"
+                        stroke="#153B73"
+                        strokeWidth={2.2}
+                        strokeLinecap="round"
+                      />
+                      <Path
+                        d="M13 6.5L8.5 13.5H13.5L11 18"
+                        stroke="#153B73"
+                        strokeWidth={2}
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                    </Svg>
+                  )}
                 </View>
 
-                {/* Divider Line 1 */}
-                <View style={styles.cardDivider} />
+                <View style={styles.requirementDetails}>
+                  <Text style={styles.requirementTitle}>{req.title}</Text>
+                  <Text style={styles.requirementSubtitle}>
+                    {req.subtitle || req.planName}
+                  </Text>
+                </View>
+              </View>
 
-                {/* Validity Text */}
-                <Text style={styles.validityText}>{item.validity}</Text>
-
-                {/* Divider Line 2 */}
-                <View style={styles.cardDivider} />
-
-                {/* Visits Consumed Row */}
-                <View style={styles.visitsHeaderRow}>
-                  <Text style={styles.visitsLabel}>Visit Consumed</Text>
-                  <Text style={styles.visitsCountText}>
-                    {item.visitsConsumed}/{item.totalVisits}
+              <View style={styles.requirementBottomRow}>
+                <View style={requirementsConsumedStyle}>
+                  <Text style={requirementsConsumedLabel}>
+                    Visits Consumed
+                  </Text>
+                  <Text style={requirementsConsumedValue}>
+                    {req.visitsConsumed}/{req.totalVisits}
                   </Text>
                 </View>
 
-                {/* Progress Track (width: 302, height: 8, radius: 4px, bg: #007E3E) */}
-                <View style={styles.progressTrack}>
-                  <View style={styles.progressFill} />
+                <View style={requirementsProgressStyle}>
+                  <Text style={requirementsProgressText}>
+                    {Math.round(
+                      (req.visitsConsumed / Math.max(req.totalVisits, 1)) * 100
+                    )}%
+                  </Text>
                 </View>
               </View>
-            </Pressable>
+            </View>
           ))}
         </View>
-      </ScrollView>
+      ) : (
+        <View style={styles.emptyState}>
+          <Text style={styles.emptyText}>
+            No expired AMC contracts found
+          </Text>
+        </View>
+      )}
     </View>
   );
 }
@@ -318,264 +233,103 @@ export default function MaintenanceExpiredScreen({
 const styles = StyleSheet.create({
   root: {
     flex: 1,
-    backgroundColor: '#F8F9F8',
+    backgroundColor: '#FAFAFA',
   },
-  pressed: {
-    opacity: 0.88,
-    transform: [{ scale: 0.985 }],
-  },
-
-  /* ==================================================================
-      1. HEADER BLOCK (width: 390, height: 198, paddingBottom: 20, opacity: 1)
-     ================================================================== */
   headerBlock: {
     width: '100%',
-    height: 187,
+    height: 125,
     backgroundColor: '#111111',
     paddingHorizontal: 20,
     paddingBottom: 20,
     justifyContent: 'flex-end',
-    gap: 16,
     opacity: 1,
   },
   headerContentRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 16,
+    gap: 14,
   },
   backButtonBox: {
     width: 34,
     height: 34,
-    borderRadius: 34,
+    borderRadius: 17,
     backgroundColor: '#FFFFFF14',
     alignItems: 'center',
     justifyContent: 'center',
   },
   headerTitle: {
-    flex: 1,
     fontFamily: BRICOLAGE_BOLD_FONT,
     fontWeight: BRICOLAGE_EXTRABOLD_WEIGHT,
     fontSize: 24,
     lineHeight: 24,
-    letterSpacing: 0,
     color: '#FFFFFF',
+    letterSpacing: 0,
     includeFontPadding: false,
   },
-
-  /* Post a New Contract Button */
-  postContractWrap: {
-    width: '100%',
-    alignItems: 'center',
-    shadowColor: '#EAA018',
-    shadowOffset: { width: 0, height: 0 },
-    shadowOpacity: 1,
-    shadowRadius: 6.5,
-    elevation: 6,
-  },
-  postContractBtn: {
-    width: '100%',
-    maxWidth: 342,
-    height: 42,
-    borderRadius: 42,
-    paddingVertical: 7,
-    paddingHorizontal: 16,
-    overflow: 'hidden',
-    position: 'relative',
-    justifyContent: 'center',
-    alignItems: 'center',
-    opacity: 1,
-  },
-  radialGradWrap: {
-    borderRadius: 42,
-    overflow: 'hidden',
-  },
-  postContractContent: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-  },
-  postContractText: {
-    fontFamily: 'Manrope',
-    fontWeight: '700',
-    fontSize: 15,
-    lineHeight: 20,
-    color: '#1F2937',
-  },
-
-  /* ==================================================================
-      2. FILTER TABS ROW
-     ================================================================== */
-  filterTabsRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
+  requirementsList: {
     paddingHorizontal: 20,
-    paddingTop: 18,
-    paddingBottom: 16,
-  },
-  filterTabActive: {
-    width: 85,
-    height: 35,
-    borderRadius: 100,
-    backgroundColor: GREEN,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: 8,
-    paddingHorizontal: 16,
-    shadowColor: '#0D7C5F',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.2,
-    shadowRadius: 12,
-    elevation: 3,
-  },
-  filterTabInactive: {
-    width: 85,
-    height: 35,
-    borderRadius: 100,
-    borderWidth: 1,
-    borderColor: BORDER_LIGHT,
-    backgroundColor: '#FFFFFF',
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: 8,
-    paddingHorizontal: 16,
-  },
-  filterTabTextActive: {
-    fontFamily: 'Manrope',
-    fontSize: 13,
-    fontWeight: '600',
-    color: '#FFFFFF',
-  },
-  filterTabTextInactive: {
-    fontFamily: 'Manrope',
-    fontSize: 13,
-    fontWeight: '500',
-    color: MUTED_GRAY,
-  },
-
-  /* ==================================================================
-      3. CONTRACT CARDS LIST (width: 336, height: 182, gap: 12px)
-     ================================================================== */
-  scroll: {
-    flex: 1,
-  },
-  scrollContent: {
-    paddingHorizontal: 20,
-  },
-  cardsContainer: {
-    gap: 12,
-    alignItems: 'center',
-  },
-  expiredCard: {
-    width: '100%',
-    maxWidth: 336,
-    borderRadius: 20,
-    backgroundColor: '#FFFFFF',
-    flexDirection: 'row',
-    overflow: 'hidden',
-    shadowColor: '#18221E',
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.15,
-    shadowRadius: 18,
-    elevation: 4,
-    borderWidth: 1,
-    borderColor: '#E5E5E5',
-    position: 'relative',
-  },
-  leftAccentStrip: {
-    position: 'absolute',
-    left: 0,
-    top: 0,
-    bottom: 0,
-    width: 6,
-    backgroundColor: NAVY,
-    borderTopLeftRadius: 20,
-    borderBottomLeftRadius: 20,
-  },
-  cardInner: {
-    flex: 1,
-    paddingVertical: 14,
-    paddingRight: 18,
-    paddingLeft: 22,
-    justifyContent: 'space-between',
-    gap: 8,
-  },
-  cardTopRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
     gap: 12,
   },
-  sunIconBox: {
-    width: 44,
-    height: 44,
+  requirementItem: {
+    padding: 16,
+    backgroundColor: '#FFFFFF',
     borderRadius: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  requirementIcon: {
+    width: 48,
+    height: 48,
+    borderRadius: 14,
     backgroundColor: '#E8EBF1',
     alignItems: 'center',
     justifyContent: 'center',
   },
-  titleCol: {
-    flex: 1,
-    gap: 2,
-  },
-  cardTitle: {
+  requirementTitle: {
     fontFamily: BRICOLAGE_BOLD_FONT,
     fontWeight: BRICOLAGE_BOLD_WEIGHT,
     fontSize: 16,
-    lineHeight: 16,
-    letterSpacing: 0,
-    color: '#000000',
-    includeFontPadding: false,
+    color: INK_DARK,
   },
-  cardSubtitle: {
-    fontFamily: 'Manrope',
-    fontWeight: '400',
-    fontSize: 13,
-    lineHeight: 16,
-    color: MUTED_GRAY,
-  },
-  cardDivider: {
-    height: 1,
-    backgroundColor: BORDER_DIVIDER,
-  },
-  validityText: {
+  requirementSubtitle: {
     fontFamily: 'Manrope',
     fontSize: 12,
-    lineHeight: 16,
     color: MUTED_GRAY,
-    fontWeight: '400',
   },
-  visitsHeaderRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
+  requirementsConsumedStyle: {
+    flexDirection: 'column',
+    alignItems: 'flex-start',
   },
-  visitsLabel: {
+  requirementsConsumedLabel: {
     fontFamily: 'Manrope',
-    fontSize: 13,
-    lineHeight: 17,
+    fontSize: 10,
     color: MUTED_GRAY,
-    fontWeight: '400',
   },
-  visitsCountText: {
+  requirementsConsumedValue: {
     fontFamily: 'Manrope',
+    fontSize: 14,
     fontWeight: '700',
-    fontSize: 13,
-    lineHeight: 17,
     color: GREEN,
   },
-  progressTrack: {
-    width: '100%',
-    maxWidth: 302,
-    height: 8,
-    borderRadius: 4,
-    backgroundColor: '#F0F0F0',
-    overflow: 'hidden',
+  progressStyle: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
   },
-  progressFill: {
-    width: '100%',
-    height: 8,
-    backgroundColor: GREEN,
-    borderRadius: 4,
+  requirementsProgressText: {
+    fontFamily: 'Manrope',
+    fontSize: 12,
+    color: MUTED_GRAY,
+  },
+  emptyState: {
+    padding: 40,
+    textAlign: 'center',
+    color: MUTED_GRAY,
+  },
+  emptyText: {
+    fontFamily: 'Manrope',
+    fontSize: 14,
+    color: MUTED_GRAY,
   },
 });

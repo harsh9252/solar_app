@@ -1,7 +1,7 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
+  ActivityIndicator,
   Alert,
-  Image,
   Platform,
   Pressable,
   ScrollView,
@@ -19,14 +19,27 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react-native';
-import {
-  errorCodes,
-  isErrorWithCode,
-  pick,
-  types,
-} from '@react-native-documents/picker';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import AppButton from '../../components/common/AppButton';
+import AuthImage from '../../components/common/AuthImage';
+import StatusBanner from '../../components/common/StatusBanner';
+import {
+  deleteKycDocument,
+  getVendorErrorMessage,
+  getVendorStatus,
+  KYC_ALLOWED_MIME_TYPES,
+  KYC_MAX_BYTES,
+  submitKyc,
+  uploadKycDocument,
+} from '../../../api/vendor';
+import {
+  pickCamera,
+  pickDocument,
+  pickImage,
+  type PickedFile as UploadPickedFile,
+  validateFile,
+} from '../../../api/upload';
+import { fieldErrors, isApiError } from '../../../api/errors';
 
 const GREEN = '#007E3E';
 const MAX_LOGO_BYTES = 1 * 1024 * 1024;
@@ -45,10 +58,23 @@ const BRICOLAGE_BOLD_WEIGHT = Platform.select<'700' | undefined>({
 });
 
 type PickedFile = {
+  id?: string;
   uri: string;
   name: string;
   size: number | null;
+  status?: string;
 };
+
+type PhotoItem = {
+  id?: string;
+  uri: string;
+  status?: string;
+};
+
+function canDeleteDoc(status?: string): boolean {
+  const s = (status ?? 'draft').toLowerCase();
+  return s === 'draft' || s === 'rejected';
+}
 
 function formatSize(bytes: number | null) {
   if (bytes == null || bytes <= 0) {
@@ -79,113 +105,305 @@ export default function CompanyProfileScreen({
 }: CompanyProfileScreenProps) {
   const [logo, setLogo] = useState<PickedFile | null>(null);
   const [certs, setCerts] = useState<PickedFile[]>([]);
-  const [photos, setPhotos] = useState<string[]>([]);
+  const [photos, setPhotos] = useState<PhotoItem[]>([]);
+  const [loadingDocs, setLoadingDocs] = useState(true);
+  const [uploadingTarget, setUploadingTarget] = useState<
+    'logo' | 'certs' | 'photos' | null
+  >(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [apiError, setApiError] = useState<string | null>(null);
   const [errors, setErrors] = useState<{
     logo?: string;
     certs?: string;
     photos?: string;
   }>({});
 
-  const handleError = (error: unknown) => {
-    if (isErrorWithCode(error) && error.code === errorCodes.OPERATION_CANCELED) {
-      return;
-    }
-    Alert.alert('Upload failed', 'Could not open your files. Please try again.');
-  };
-
-  const pickLogo = async () => {
+  const loadExistingDocs = useCallback(async () => {
+    setLoadingDocs(true);
+    setApiError(null);
     try {
-      const [file] = await pick({ mode: 'import', type: [types.images] });
-      if (!file) {
-        return;
-      }
-      if (file.size != null && file.size > MAX_LOGO_BYTES) {
-        Alert.alert(
-          'Logo too large',
-          `${file.name ?? 'This image'} is ${formatSize(file.size)}. Please choose a logo up to 1 MB.`,
-        );
-        return;
-      }
-      setLogo({
-        uri: file.uri,
-        name: file.name ?? 'logo',
-        size: file.size,
-      });
-      setErrors(prev => ({ ...prev, logo: undefined }));
-    } catch (error) {
-      handleError(error);
-    }
-  };
-
-  const pickCerts = async () => {
-    try {
-      const files = await pick({
-        mode: 'import',
-        allowMultiSelection: true,
-        type: [types.pdf, types.images],
-      });
-
-      const accepted: PickedFile[] = [];
-      for (const file of files) {
-        if (file.size != null && file.size > MAX_FILE_BYTES) {
-          Alert.alert(
-            'File too large',
-            `${file.name ?? 'This file'} is ${formatSize(file.size)}. Please choose files up to 10 MB.`,
-          );
-          continue;
-        }
-        accepted.push({
-          uri: file.uri,
-          name: file.name ?? 'Certificate',
-          size: file.size,
+      const status = await getVendorStatus();
+      const logoDoc = status.documents.find(d => d.type === 'logo');
+      if (logoDoc) {
+        setLogo({
+          id: logoDoc.id,
+          uri: logoDoc.url ?? '',
+          name: logoDoc.name,
+          size: logoDoc.size ?? null,
+          status: logoDoc.status,
         });
       }
-
-      if (accepted.length > 0) {
-        setCerts(prev => [...prev, ...accepted]);
-        setErrors(prev => ({ ...prev, certs: undefined }));
+      const certDocs = status.documents.filter(d => d.type === 'certification');
+      if (certDocs.length > 0) {
+        setCerts(
+          certDocs.map(d => ({
+            id: d.id,
+            uri: d.url ?? '',
+            name: d.name,
+            size: d.size ?? null,
+            status: d.status,
+          })),
+        );
       }
-    } catch (error) {
-      handleError(error);
+      const photoDocs = status.documents.filter(d => d.type === 'project_image');
+      if (photoDocs.length > 0) {
+        setPhotos(
+          photoDocs.map(d => ({
+            id: d.id,
+            uri: d.url ?? '',
+            status: d.status,
+          })),
+        );
+      }
+    } catch (err) {
+      setApiError(getVendorErrorMessage(err));
+    } finally {
+      setLoadingDocs(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadExistingDocs();
+  }, [loadExistingDocs]);
+
+  const uploadLogoFile = async (file: UploadPickedFile) => {
+    const validation = validateFile(file, {
+      maxSizeBytes: MAX_LOGO_BYTES,
+      allowedTypes: ['image/jpeg', 'image/jpg', 'image/png'],
+    });
+    if (!validation.valid) {
+      setErrors(prev => ({
+        ...prev,
+        logo: validation.error || 'Logo must be JPG or PNG up to 1MB.',
+      }));
+      return;
+    }
+
+    setUploadingTarget('logo');
+    setApiError(null);
+    setErrors(prev => ({ ...prev, logo: undefined }));
+    try {
+      if (logo?.id && canDeleteDoc(logo.status)) {
+        await deleteKycDocument(logo.id).catch(() => {});
+      }
+      const doc = await uploadKycDocument('logo', file);
+      setLogo({
+        id: doc.id,
+        uri: doc.url || file.uri,
+        name: doc.name || file.name,
+        size: doc.size ?? file.size ?? null,
+        status: doc.status,
+      });
+    } catch (err) {
+      setErrors(prev => ({ ...prev, logo: getVendorErrorMessage(err) }));
+    } finally {
+      setUploadingTarget(null);
     }
   };
 
-  const pickPhotos = async () => {
+  const pickLogo = () => {
+    if (uploadingTarget || submitting) return;
+    Alert.alert('Company Brand Logo', 'Choose upload source', [
+      {
+        text: 'Camera',
+        onPress: () => {
+          pickCamera()
+            .then(files => {
+              if (files[0]) uploadLogoFile(files[0]);
+            })
+            .catch(err => setApiError(getVendorErrorMessage(err)));
+        },
+      },
+      {
+        text: 'Photo Gallery',
+        onPress: () => {
+          pickImage()
+            .then(files => {
+              if (files[0]) uploadLogoFile(files[0]);
+            })
+            .catch(err => setApiError(getVendorErrorMessage(err)));
+        },
+      },
+      { text: 'Cancel', style: 'cancel' },
+    ]);
+  };
+
+  const uploadCertFiles = async (files: UploadPickedFile[]) => {
+    setUploadingTarget('certs');
+    setApiError(null);
+    setErrors(prev => ({ ...prev, certs: undefined }));
+    try {
+      const uploaded: PickedFile[] = [];
+      for (const file of files) {
+        const validation = validateFile(file, {
+          maxSizeBytes: KYC_MAX_BYTES,
+          allowedTypes: KYC_ALLOWED_MIME_TYPES,
+        });
+        if (!validation.valid) {
+          setErrors(prev => ({
+            ...prev,
+            certs: validation.error || 'Only PDF, JPG, PNG up to 10MB allowed.',
+          }));
+          continue;
+        }
+        const doc = await uploadKycDocument('certification', file);
+        uploaded.push({
+          id: doc.id,
+          uri: doc.url || file.uri,
+          name: doc.name || file.name,
+          size: doc.size ?? file.size ?? null,
+          status: doc.status,
+        });
+      }
+      if (uploaded.length > 0) {
+        setCerts(prev => [...prev, ...uploaded]);
+      }
+    } catch (err) {
+      setErrors(prev => ({ ...prev, certs: getVendorErrorMessage(err) }));
+    } finally {
+      setUploadingTarget(null);
+    }
+  };
+
+  const pickCerts = () => {
+    if (uploadingTarget || submitting) return;
+    Alert.alert('Industry Certification', 'Choose upload source', [
+      {
+        text: 'Camera (Scan)',
+        onPress: () => {
+          pickCamera()
+            .then(files => {
+              if (files.length > 0) uploadCertFiles(files);
+            })
+            .catch(err => setApiError(getVendorErrorMessage(err)));
+        },
+      },
+      {
+        text: 'Photo Gallery',
+        onPress: () => {
+          pickImage({ allowMultiple: true })
+            .then(files => {
+              if (files.length > 0) uploadCertFiles(files);
+            })
+            .catch(err => setApiError(getVendorErrorMessage(err)));
+        },
+      },
+      {
+        text: 'PDF / Files',
+        onPress: () => {
+          pickDocument({ allowMultiple: true })
+            .then(files => {
+              if (files.length > 0) uploadCertFiles(files);
+            })
+            .catch(err => setApiError(getVendorErrorMessage(err)));
+        },
+      },
+      { text: 'Cancel', style: 'cancel' },
+    ]);
+  };
+
+  const uploadPhotoFiles = async (files: UploadPickedFile[]) => {
+    const remaining = MAX_PHOTOS - photos.length;
+    if (remaining <= 0) return;
+
+    setUploadingTarget('photos');
+    setApiError(null);
+    setErrors(prev => ({ ...prev, photos: undefined }));
+    try {
+      const uploaded: PhotoItem[] = [];
+      for (const file of files.slice(0, remaining)) {
+        const validation = validateFile(file, {
+          maxSizeBytes: MAX_FILE_BYTES,
+          allowedTypes: ['image/jpeg', 'image/jpg', 'image/png'],
+        });
+        if (!validation.valid) {
+          setErrors(prev => ({
+            ...prev,
+            photos: validation.error || 'Only JPG/PNG photos up to 10MB allowed.',
+          }));
+          continue;
+        }
+        const doc = await uploadKycDocument('project_image', file);
+        uploaded.push({
+          id: doc.id,
+          uri: doc.url || file.uri,
+          status: doc.status,
+        });
+      }
+      if (uploaded.length > 0) {
+        setPhotos(prev => [...prev, ...uploaded].slice(0, MAX_PHOTOS));
+      }
+    } catch (err) {
+      setErrors(prev => ({ ...prev, photos: getVendorErrorMessage(err) }));
+    } finally {
+      setUploadingTarget(null);
+    }
+  };
+
+  const pickPhotos = () => {
+    if (uploadingTarget || submitting) return;
     const remaining = MAX_PHOTOS - photos.length;
     if (remaining <= 0) {
       Alert.alert('Limit reached', `You can add up to ${MAX_PHOTOS} photos.`);
       return;
     }
 
-    try {
-      const files = await pick({
-        mode: 'import',
-        allowMultiSelection: true,
-        type: [types.images],
-      });
-
-      const accepted: string[] = [];
-      for (const file of files) {
-        if (file.size != null && file.size > MAX_FILE_BYTES) {
-          Alert.alert(
-            'Photo too large',
-            `${file.name ?? 'This photo'} is ${formatSize(file.size)}. Please choose photos up to 10 MB.`,
-          );
-          continue;
-        }
-        accepted.push(file.uri);
-      }
-
-      if (accepted.length > 0) {
-        setPhotos(prev => [...prev, ...accepted].slice(0, MAX_PHOTOS));
-        setErrors(prev => ({ ...prev, photos: undefined }));
-      }
-    } catch (error) {
-      handleError(error);
-    }
+    Alert.alert('Installation Photo', 'Choose upload source', [
+      {
+        text: 'Camera',
+        onPress: () => {
+          pickCamera()
+            .then(files => {
+              if (files.length > 0) uploadPhotoFiles(files);
+            })
+            .catch(err => setApiError(getVendorErrorMessage(err)));
+        },
+      },
+      {
+        text: 'Photo Gallery',
+        onPress: () => {
+          pickImage({ allowMultiple: true })
+            .then(files => {
+              if (files.length > 0) uploadPhotoFiles(files);
+            })
+            .catch(err => setApiError(getVendorErrorMessage(err)));
+        },
+      },
+      { text: 'Cancel', style: 'cancel' },
+    ]);
   };
 
-  const handleSubmit = () => {
+  const handleRemoveCert = async (index: number) => {
+    const target = certs[index];
+    if (!target || !canDeleteDoc(target.status)) return;
+    if (target.id) {
+      try {
+        await deleteKycDocument(target.id);
+      } catch (err) {
+        setApiError(getVendorErrorMessage(err));
+        return;
+      }
+    }
+    setCerts(prev => prev.filter((_, i) => i !== index));
+  };
+
+  const handleRemovePhoto = async (index: number) => {
+    const target = photos[index];
+    if (!target || !canDeleteDoc(target.status)) return;
+    if (target.id) {
+      try {
+        await deleteKycDocument(target.id);
+      } catch (err) {
+        setApiError(getVendorErrorMessage(err));
+        return;
+      }
+    }
+    setPhotos(prev => prev.filter((_, i) => i !== index));
+  };
+
+  const handleSubmit = async () => {
+    if (submitting || uploadingTarget) return;
+
     const nextErrors: { logo?: string; certs?: string; photos?: string } = {};
     if (!logo) {
       nextErrors.logo = 'Please upload your company brand logo';
@@ -196,16 +414,57 @@ export default function CompanyProfileScreen({
     if (photos.length === 0) {
       nextErrors.photos = 'Please upload at least one installation photo';
     }
-    if (nextErrors.logo || nextErrors.certs || nextErrors.photos) {
+    if (Object.keys(nextErrors).length > 0) {
       setErrors(nextErrors);
       return;
     }
+
     setErrors({});
-    if (onContinue) {
-      onContinue();
-      return;
+    setApiError(null);
+    setSubmitting(true);
+
+    try {
+      await submitKyc();
+      if (onContinue) {
+        onContinue();
+      } else {
+        Alert.alert(
+          'Submitted',
+          'Your company profile has been sent for verification.',
+        );
+      }
+    } catch (err) {
+      const mapped = fieldErrors(err);
+      const inlineErrors: { logo?: string; certs?: string; photos?: string } = {};
+      if (mapped.logo) inlineErrors.logo = mapped.logo;
+      if (mapped.certification || mapped.certifications) {
+        inlineErrors.certs = mapped.certification ?? mapped.certifications;
+      }
+      if (mapped.project_image || mapped.projectImages || mapped.photos) {
+        inlineErrors.photos =
+          mapped.project_image ?? mapped.projectImages ?? mapped.photos;
+      }
+
+      if (isApiError(err) && err.status === 422) {
+        const msgLower = err.message.toLowerCase();
+        if (!inlineErrors.logo && msgLower.includes('logo')) {
+          inlineErrors.logo = err.message;
+        }
+        if (!inlineErrors.certs && msgLower.includes('cert')) {
+          inlineErrors.certs = err.message;
+        }
+        if (!inlineErrors.photos && (msgLower.includes('photo') || msgLower.includes('project_image'))) {
+          inlineErrors.photos = err.message;
+        }
+      }
+
+      if (Object.keys(inlineErrors).length > 0) {
+        setErrors(inlineErrors);
+      }
+      setApiError(getVendorErrorMessage(err));
+    } finally {
+      setSubmitting(false);
     }
-    Alert.alert('Submitted', 'Your company profile has been sent for verification.');
   };
 
   return (
@@ -232,133 +491,181 @@ export default function CompanyProfileScreen({
         {/* Heading */}
         <Text style={styles.heading}>Company Profile</Text>
 
-        {/* Brand logo */}
-        <Pressable
-          accessibilityLabel="Upload company brand logo"
-          accessibilityRole="button"
-          onPress={pickLogo}
-          style={({ pressed }) => [styles.logoRow, pressed && styles.pressed]}
-        >
-          <View style={styles.logoBox}>
-            {logo ? (
-              <Image source={{ uri: logo.uri }} style={styles.logoImage} />
-            ) : (
-              <Camera size={22} color="#6B6B6B" strokeWidth={1.6} />
-            )}
+        {apiError ? (
+          <StatusBanner
+            message={apiError}
+            variant="error"
+            onRetry={loadingDocs ? loadExistingDocs : undefined}
+            onDismiss={() => setApiError(null)}
+            style={{ marginBottom: 14 }}
+          />
+        ) : null}
+
+        {loadingDocs ? (
+          <View style={{ paddingVertical: 32, alignItems: 'center' }}>
+            <ActivityIndicator size="small" color={GREEN} />
           </View>
-          <View style={styles.logoCopy}>
-            <Text style={styles.logoTitle}>Company Brand Logo</Text>
-            <Text style={styles.logoHint}>JPG or PNG format, up to 1MB</Text>
-            <Text style={styles.logoLink} numberOfLines={1}>
-              {logo ? logo.name : 'Upload Logo'}
-            </Text>
-          </View>
-        </Pressable>
-        {!!errors.logo && <Text style={styles.errorText}>{errors.logo}</Text>}
-
-        {/* Certifications */}
-        <Text style={styles.sectionLabel}>Industry Certifications</Text>
-
-        {certs.length > 0 && (
-          <View style={styles.certList}>
-            {certs.map((file, index) => (
-              <View key={`${file.uri}-${index}`} style={styles.fileRow}>
-                <View style={styles.fileIcon}>
-                  <FileText size={16} color={GREEN} strokeWidth={2} />
-                </View>
-                <View style={styles.fileCopy}>
-                  <Text style={styles.fileName} numberOfLines={1}>
-                    {file.name}
-                  </Text>
-                  <Text style={styles.fileMeta}>{certMeta(file)}</Text>
-                </View>
-                <Pressable
-                  accessibilityLabel="Remove certification"
-                  accessibilityRole="button"
-                  hitSlop={8}
-                  onPress={() =>
-                    setCerts(prev => prev.filter((_, i) => i !== index))
-                  }
-                  style={({ pressed }) => (pressed ? styles.pressed : null)}
-                >
-                  <Trash2 size={18} color="#3E3E3E" strokeWidth={1.8} />
-                </Pressable>
-              </View>
-            ))}
-          </View>
-        )}
-
-        {certs.length === 0 && (
-          <Pressable
-            accessibilityLabel="Upload industry certification"
-            accessibilityRole="button"
-            onPress={pickCerts}
-            style={({ pressed }) => [styles.uploadBox, pressed && styles.pressed]}
-          >
-            <View style={styles.uploadIconCircle}>
-              <Upload size={20} color={GREEN} strokeWidth={2.2} />
-            </View>
-            <Text style={styles.uploadTitle}>Tap to upload</Text>
-            <Text style={styles.uploadHint}>Supports PDF, JPG, PNG up to 10MB</Text>
-          </Pressable>
-        )}
-        {!!errors.certs && <Text style={styles.errorText}>{errors.certs}</Text>}
-
-        {/* Work photos */}
-        <Text style={styles.sectionLabel}>Previous Installations &amp; Work</Text>
-
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.photosRow}
-        >
-          {photos.map((uri, index) => (
-            <View key={`${uri}-${index}`} style={styles.photoTile}>
-              <Image source={{ uri }} style={styles.photo} resizeMode="cover" />
-              <Pressable
-                accessibilityLabel="Remove photo"
-                accessibilityRole="button"
-                hitSlop={6}
-                onPress={() => setPhotos(prev => prev.filter((_, i) => i !== index))}
-                style={({ pressed }) => [
-                  styles.photoRemove,
-                  pressed && styles.pressed,
-                ]}
-              >
-                <Trash2 size={12} color="#FFFFFF" strokeWidth={2} />
-              </Pressable>
-            </View>
-          ))}
-
-          {photos.length === 0 && (
-            <View style={[styles.photoTile, styles.photoPlaceholder]}>
-              <ImageOff size={18} color="#B4B4B4" strokeWidth={1.8} />
-            </View>
-          )}
-
-          {photos.length < MAX_PHOTOS && (
+        ) : (
+          <>
+            {/* Brand logo */}
             <Pressable
-              accessibilityLabel="Add work photo"
+              accessibilityLabel="Upload company brand logo"
               accessibilityRole="button"
-              onPress={pickPhotos}
-              style={({ pressed }) => [styles.photoTile, styles.addTile, pressed && styles.pressed]}
+              disabled={uploadingTarget === 'logo'}
+              onPress={pickLogo}
+              style={({ pressed }) => [styles.logoRow, pressed && styles.pressed]}
             >
-              <Plus size={16} color={GREEN} strokeWidth={2.2} />
-              <Text style={styles.addTileText}>Add Photo</Text>
+              <View style={styles.logoBox}>
+                {uploadingTarget === 'logo' ? (
+                  <ActivityIndicator size="small" color={GREEN} />
+                ) : logo && logo.uri ? (
+                  <AuthImage source={{ uri: logo.uri }} style={styles.logoImage} />
+                ) : (
+                  <Camera size={22} color="#6B6B6B" strokeWidth={1.6} />
+                )}
+              </View>
+              <View style={styles.logoCopy}>
+                <Text style={styles.logoTitle}>Company Brand Logo</Text>
+                <Text style={styles.logoHint}>JPG or PNG format, up to 1MB</Text>
+                <Text style={styles.logoLink} numberOfLines={1}>
+                  {uploadingTarget === 'logo'
+                    ? 'Uploading logo...'
+                    : logo
+                      ? logo.name
+                      : 'Upload Logo'}
+                </Text>
+              </View>
             </Pressable>
-          )}
-        </ScrollView>
-        {!!errors.photos && <Text style={styles.errorText}>{errors.photos}</Text>}
+            {!!errors.logo && <Text style={styles.errorText}>{errors.logo}</Text>}
 
-        {certs.length > 0 && (
-          <Pressable
-            accessibilityRole="button"
-            onPress={pickCerts}
-            style={({ pressed }) => [styles.addMore, pressed && styles.pressed]}
-          >
-            <Plus size={14} color={GREEN} strokeWidth={2.2} />
-            <Text style={styles.addMoreText}>Add another certificate</Text>
-          </Pressable>
+            {/* Certifications */}
+            <Text style={styles.sectionLabel}>Industry Certifications</Text>
+
+            {certs.length > 0 && (
+              <View style={styles.certList}>
+                {certs.map((file, index) => (
+                  <View key={`${file.id ?? file.uri}-${index}`} style={styles.fileRow}>
+                    <View style={styles.fileIcon}>
+                      <FileText size={16} color={GREEN} strokeWidth={2} />
+                    </View>
+                    <View style={styles.fileCopy}>
+                      <Text style={styles.fileName} numberOfLines={1}>
+                        {file.name}
+                      </Text>
+                      <Text style={styles.fileMeta}>{certMeta(file)}</Text>
+                    </View>
+                    {canDeleteDoc(file.status) ? (
+                      <Pressable
+                        accessibilityLabel="Remove certification"
+                        accessibilityRole="button"
+                        hitSlop={8}
+                        onPress={() => handleRemoveCert(index)}
+                        style={({ pressed }) => (pressed ? styles.pressed : null)}
+                      >
+                        <Trash2 size={18} color="#3E3E3E" strokeWidth={1.8} />
+                      </Pressable>
+                    ) : null}
+                  </View>
+                ))}
+              </View>
+            )}
+
+            {certs.length === 0 && (
+              <Pressable
+                accessibilityLabel="Upload industry certification"
+                accessibilityRole="button"
+                disabled={uploadingTarget === 'certs'}
+                onPress={pickCerts}
+                style={({ pressed }) => [styles.uploadBox, pressed && styles.pressed]}
+              >
+                <View style={styles.uploadIconCircle}>
+                  {uploadingTarget === 'certs' ? (
+                    <ActivityIndicator size="small" color={GREEN} />
+                  ) : (
+                    <Upload size={20} color={GREEN} strokeWidth={2.2} />
+                  )}
+                </View>
+                <Text style={styles.uploadTitle}>
+                  {uploadingTarget === 'certs' ? 'Uploading...' : 'Tap to upload'}
+                </Text>
+                <Text style={styles.uploadHint}>Supports PDF, JPG, PNG up to 10MB</Text>
+              </Pressable>
+            )}
+            {!!errors.certs && <Text style={styles.errorText}>{errors.certs}</Text>}
+
+            {/* Work photos */}
+            <Text style={styles.sectionLabel}>Previous Installations &amp; Work</Text>
+
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.photosRow}
+            >
+              {photos.map((photo, index) => (
+                <View key={`${photo.id ?? photo.uri}-${index}`} style={styles.photoTile}>
+                  {photo.uri ? (
+                    <AuthImage source={{ uri: photo.uri }} style={styles.photo} resizeMode="cover" />
+                  ) : (
+                    <View style={[styles.photo, styles.photoPlaceholder]}>
+                      <ImageOff size={18} color="#B4B4B4" strokeWidth={1.8} />
+                    </View>
+                  )}
+                  {canDeleteDoc(photo.status) ? (
+                    <Pressable
+                      accessibilityLabel="Remove photo"
+                      accessibilityRole="button"
+                      hitSlop={6}
+                      onPress={() => handleRemovePhoto(index)}
+                      style={({ pressed }) => [
+                        styles.photoRemove,
+                        pressed && styles.pressed,
+                      ]}
+                    >
+                      <Trash2 size={12} color="#FFFFFF" strokeWidth={2} />
+                    </Pressable>
+                  ) : null}
+                </View>
+              ))}
+
+              {photos.length === 0 && (
+                <View style={[styles.photoTile, styles.photoPlaceholder]}>
+                  <ImageOff size={18} color="#B4B4B4" strokeWidth={1.8} />
+                </View>
+              )}
+
+              {photos.length < MAX_PHOTOS && (
+                <Pressable
+                  accessibilityLabel="Add work photo"
+                  accessibilityRole="button"
+                  disabled={uploadingTarget === 'photos'}
+                  onPress={pickPhotos}
+                  style={({ pressed }) => [styles.photoTile, styles.addTile, pressed && styles.pressed]}
+                >
+                  {uploadingTarget === 'photos' ? (
+                    <ActivityIndicator size="small" color={GREEN} />
+                  ) : (
+                    <>
+                      <Plus size={16} color={GREEN} strokeWidth={2.2} />
+                      <Text style={styles.addTileText}>Add Photo</Text>
+                    </>
+                  )}
+                </Pressable>
+              )}
+            </ScrollView>
+            {!!errors.photos && <Text style={styles.errorText}>{errors.photos}</Text>}
+
+            {certs.length > 0 && (
+              <Pressable
+                accessibilityRole="button"
+                disabled={uploadingTarget === 'certs'}
+                onPress={pickCerts}
+                style={({ pressed }) => [styles.addMore, pressed && styles.pressed]}
+              >
+                <Plus size={14} color={GREEN} strokeWidth={2.2} />
+                <Text style={styles.addMoreText}>Add another certificate</Text>
+              </Pressable>
+            )}
+          </>
         )}
       </ScrollView>
 
@@ -368,6 +675,8 @@ export default function CompanyProfileScreen({
           accessibilityLabel="Submit & Verify Profile"
           height={48}
           title="Submit & Verify Profile"
+          loading={submitting || Boolean(uploadingTarget)}
+          disabled={loadingDocs || submitting || Boolean(uploadingTarget)}
           onPress={handleSubmit}
         />
       </View>

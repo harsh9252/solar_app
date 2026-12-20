@@ -3,6 +3,7 @@ import {
   Image,
   Platform,
   Pressable,
+  RefreshControl,
   ScrollView,
   StatusBar,
   StyleSheet,
@@ -39,7 +40,9 @@ import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 import { getBanners, PublicBanner } from '../../../api/public';
 import { getProfile } from '../../../api/customer';
 import { useAuth } from '../../../controllers/AuthContext';
+import { useSettings } from '../../../controllers/SettingsContext';
 import AuthImage from '../../components/common/AuthImage';
+import ChatTabIcon from '../../components/common/ChatTabIcon';
 import { formatINR } from '../../../utils/format';
 import { getStorageJson, setStorageJson } from '../../../utils/storage';
 
@@ -245,12 +248,14 @@ export default function DashboardScreen({
 }) {
   const insets = useSafeAreaInsets();
   const { user } = useAuth();
+  const { refreshSettings } = useSettings();
   const [profileName, setProfileName] = useState(userName || user?.name || '');
   const [profileAvatarUrl, setProfileAvatarUrl] = useState(
     userAvatarUrl || user?.avatarUrl || '',
   );
   const [banners, setBanners] = useState<PublicBanner[]>([]);
   const [dismissedIds, setDismissedIds] = useState<string[]>([]);
+  const [refreshing, setRefreshing] = useState(false);
 
   useEffect(() => {
     if (userName) setProfileName(userName);
@@ -259,6 +264,30 @@ export default function DashboardScreen({
   useEffect(() => {
     if (userAvatarUrl) setProfileAvatarUrl(userAvatarUrl);
   }, [userAvatarUrl]);
+
+  const loadDashboardData = useCallback(async () => {
+    const [storedDismissed, fetchedBanners, fetchedProfile] = await Promise.all([
+      getStorageJson<string[]>(DISMISSED_BANNERS_KEY),
+      getBanners('customer_dashboard').catch(() => [] as PublicBanner[]),
+      getProfile().catch(() => null),
+    ]);
+    if (Array.isArray(storedDismissed)) {
+      setDismissedIds(storedDismissed.map(String));
+    }
+    if (Array.isArray(fetchedBanners)) {
+      setBanners(fetchedBanners);
+    }
+    if (fetchedProfile) {
+      const resolvedName =
+        fetchedProfile.fullName ??
+        fetchedProfile.companyName ??
+        fetchedProfile.name;
+      if (resolvedName) setProfileName(resolvedName);
+      if (fetchedProfile.avatarUrl) {
+        setProfileAvatarUrl(fetchedProfile.avatarUrl);
+      }
+    }
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -291,6 +320,18 @@ export default function DashboardScreen({
     };
   }, []);
 
+  const handleRefresh = useCallback(async () => {
+    setRefreshing(true);
+    try {
+      await Promise.all([
+        refreshSettings(true),
+        loadDashboardData(),
+      ]);
+    } finally {
+      setRefreshing(false);
+    }
+  }, [loadDashboardData, refreshSettings]);
+
   const activeBanner = banners.find(b => {
     const isActive = b.active !== false && b.is_active !== false;
     return isActive && !dismissedIds.includes(String(b.id));
@@ -317,6 +358,14 @@ export default function DashboardScreen({
           styles.scrollContent,
           !activeBanner && { paddingBottom: 96 + insets.bottom },
         ]}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={handleRefresh}
+            tintColor={GREEN}
+            colors={[GREEN]}
+          />
+        }
         showsVerticalScrollIndicator={false}
       >
         <View style={styles.hero}>
@@ -629,7 +678,11 @@ export default function DashboardScreen({
             }}
             style={({ pressed }) => [styles.tabItem, pressed && styles.pressed]}
           >
-            <tab.icon size={20} color="#8F9188" strokeWidth={1.9} />
+            {tab.key === 'chats' ? (
+              <ChatTabIcon color="#8F9188" size={20} strokeWidth={1.9} />
+            ) : (
+              <tab.icon size={20} color="#8F9188" strokeWidth={1.9} />
+            )}
           </Pressable>
         ))}
       </View>

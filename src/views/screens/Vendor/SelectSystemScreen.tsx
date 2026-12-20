@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Platform,
   View,
@@ -19,6 +19,13 @@ import {
   Wind,
 } from 'lucide-react-native';
 import AppButton from '../../components/common/AppButton';
+import StatusBanner from '../../components/common/StatusBanner';
+import {
+  getCachedVendorProfile,
+  getVendorErrorMessage,
+  getVendorProfile,
+  updateVendorProfile,
+} from '../../../api/vendor';
 
 type IconComponent = React.ComponentType<React.ComponentProps<typeof SolarPanel>>;
 
@@ -69,12 +76,50 @@ const SelectSystemsScreen: React.FC<Props> = ({
   onContinue,
   initialSelected = ['battery'],
 }) => {
-  const [selected, setSelected] = useState<string[]>(initialSelected);
+  const [selected, setSelected] = useState<string[]>(() => {
+    const cached = getCachedVendorProfile();
+    if (cached?.systems && cached.systems.length > 0) return cached.systems;
+    return initialSelected;
+  });
+  const [submitting, setSubmitting] = useState(false);
+  const [apiError, setApiError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    const cached = getCachedVendorProfile();
+    if (!cached?.systems) {
+      getVendorProfile()
+        .then(profile => {
+          if (active && profile?.systems && profile.systems.length > 0) {
+            setSelected(profile.systems);
+          }
+        })
+        .catch(() => {});
+    }
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const toggle = (id: string) => {
+    setApiError(null);
     setSelected((prev) =>
       prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
     );
+  };
+
+  const handleContinue = async () => {
+    if (selected.length === 0 || submitting) return;
+    setSubmitting(true);
+    setApiError(null);
+    try {
+      await updateVendorProfile({ systems: selected });
+      onContinue?.(selected);
+    } catch (err) {
+      setApiError(getVendorErrorMessage(err));
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -128,6 +173,15 @@ const SelectSystemsScreen: React.FC<Props> = ({
           })}
         </ScrollView>
 
+        {apiError ? (
+          <StatusBanner
+            message={apiError}
+            variant="error"
+            onDismiss={() => setApiError(null)}
+            style={{ marginBottom: 8 }}
+          />
+        ) : null}
+
         {/* Continue button */}
         <View
           style={[
@@ -140,11 +194,9 @@ const SelectSystemsScreen: React.FC<Props> = ({
             accessibilityLabel="Continue"
             height={48}
             title="Continue"
-            onPress={() => {
-              if (selected.length > 0) {
-                onContinue?.(selected);
-              }
-            }}
+            loading={submitting}
+            disabled={submitting || selected.length === 0}
+            onPress={handleContinue}
           />
         </View>
       </View>

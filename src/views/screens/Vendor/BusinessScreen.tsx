@@ -1,8 +1,10 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
+  ActivityIndicator,
   Alert,
   Platform,
   Pressable,
+  ScrollView,
   StatusBar,
   StyleSheet,
   Text,
@@ -14,14 +16,25 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react-native';
-import {
-  errorCodes,
-  isErrorWithCode,
-  pick,
-  types,
-} from '@react-native-documents/picker';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import AppButton from '../../components/common/AppButton';
+import StatusBanner from '../../components/common/StatusBanner';
+import {
+  deleteKycDocument,
+  getVendorErrorMessage,
+  getVendorStatus,
+  KYC_ALLOWED_MIME_TYPES,
+  KYC_MAX_BYTES,
+  uploadKycDocument,
+  type VendorKycDocument,
+} from '../../../api/vendor';
+import {
+  pickCamera,
+  pickDocument,
+  pickImage,
+  type PickedFile,
+  validateFile,
+} from '../../../api/upload';
 
 const GREEN = '#007E3E';
 const MAX_SIZE_BYTES = 10 * 1024 * 1024;
@@ -38,9 +51,12 @@ const BRICOLAGE_BOLD_WEIGHT = Platform.select<'700' | undefined>({
 });
 
 type KycDoc = {
+  id?: string;
   uri: string;
   name: string;
   size: number | null;
+  status: string;
+  rejectionReason?: string | null;
 };
 
 type DocKey = 'gst' | 'pan';
@@ -60,16 +76,42 @@ function formatSize(bytes: number | null) {
 
 function docMeta(doc: KycDoc) {
   const size = formatSize(doc.size);
-  return size ? `${size} · Uploaded successfully` : 'Uploaded successfully';
+  const statusText =
+    doc.status === 'rejected'
+      ? 'Rejected — please re-upload'
+      : doc.status === 'approved'
+        ? 'Verified'
+        : doc.status === 'submitted'
+          ? 'Submitted for review'
+          : 'Uploaded successfully';
+  return size ? `${size} · ${statusText}` : statusText;
+}
+
+function canDeleteDoc(status?: string): boolean {
+  const s = (status ?? 'draft').toLowerCase();
+  return s === 'draft' || s === 'rejected';
+}
+
+function mapServerDoc(doc: VendorKycDocument): KycDoc {
+  return {
+    id: doc.id,
+    uri: doc.url ?? '',
+    name: doc.name,
+    size: doc.size ?? null,
+    status: doc.status,
+    rejectionReason: doc.rejectionReason ?? null,
+  };
 }
 
 type FileRowProps = {
   doc: KycDoc;
   label: string;
+  deleting?: boolean;
   onRemove: () => void;
 };
 
-function FileRow({ doc, label, onRemove }: FileRowProps) {
+function FileRow({ doc, label, deleting, onRemove }: FileRowProps) {
+  const deletable = canDeleteDoc(doc.status);
   return (
     <View style={styles.fileRow}>
       <View style={styles.fileIcon}>
@@ -81,36 +123,51 @@ function FileRow({ doc, label, onRemove }: FileRowProps) {
         </Text>
         <Text style={styles.fileMeta}>{docMeta(doc)}</Text>
       </View>
-      <Pressable
-        accessibilityLabel={`Remove ${label}`}
-        accessibilityRole="button"
-        hitSlop={8}
-        onPress={onRemove}
-        style={({ pressed }) => (pressed ? styles.pressed : null)}
-      >
-        <Trash2 size={18} color="#3E3E3E" strokeWidth={1.8} />
-      </Pressable>
+      {deletable ? (
+        <Pressable
+          accessibilityLabel={`Remove ${label}`}
+          accessibilityRole="button"
+          disabled={deleting}
+          hitSlop={8}
+          onPress={onRemove}
+          style={({ pressed }) => (pressed ? styles.pressed : null)}
+        >
+          {deleting ? (
+            <ActivityIndicator size="small" color="#3E3E3E" />
+          ) : (
+            <Trash2 size={18} color="#3E3E3E" strokeWidth={1.8} />
+          )}
+        </Pressable>
+      ) : null}
     </View>
   );
 }
 
 type UploadBoxProps = {
   label: string;
+  uploading?: boolean;
   onPress: () => void;
 };
 
-function UploadBox({ label, onPress }: UploadBoxProps) {
+function UploadBox({ label, uploading, onPress }: UploadBoxProps) {
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={label}
+      disabled={uploading}
       onPress={onPress}
-      style={({ pressed }) => [styles.uploadBox, pressed && styles.pressed]}
+      style={({ pressed }) => [styles.uploadBox, pressed && !uploading && styles.pressed]}
     >
       <View style={styles.uploadIconCircle}>
-        <Upload size={20} color={GREEN} strokeWidth={2.2} />
+        {uploading ? (
+          <ActivityIndicator size="small" color={GREEN} />
+        ) : (
+          <Upload size={20} color={GREEN} strokeWidth={2.2} />
+        )}
       </View>
-      <Text style={styles.uploadTitle}>Tap to upload</Text>
+      <Text style={styles.uploadTitle}>
+        {uploading ? 'Uploading...' : 'Tap to upload'}
+      </Text>
       <Text style={styles.uploadHint}>Supports PDF, JPG, PNG up to 10MB</Text>
     </Pressable>
   );
@@ -123,14 +180,52 @@ type BusinessScreenProps = {
 
 export default function BusinessScreen({ onContinue, onBack }: BusinessScreenProps) {
   const [docs, setDocs] = useState<Record<DocKey, KycDoc | null>>({
-    gst: {
-      uri: '',
-      name: 'GST_Certificate_2026.pdf',
-      size: 1468006,
-    },
+    gst: null,
     pan: null,
   });
+  const [loading, setLoading] = useState(true);
+  const [uploadingKey, setUploadingKey] = useState<DocKey | null>(null);
+  const [deletingKey, setDeletingKey] = useState<DocKey | null>(null);
+  const [apiError, setApiError] = useState<string | null>(null);
   const [errors, setErrors] = useState<Partial<Record<DocKey, string>>>({});
+
+  const loadExistingDocs = useCallback(async () => {
+    setLoading(true);
+    setApiError(null);
+    try {
+      const status = await getVendorStatus();
+      const gstDoc = status.documents.find(d => d.type === 'gst');
+      const panDoc = status.documents.find(d => d.type === 'pan');
+      setDocs({
+        gst: gstDoc
+          ? {
+              ...mapServerDoc(gstDoc),
+              rejectionReason:
+                gstDoc.rejectionReason ??
+                status.documentRejections.gst ??
+                null,
+            }
+          : null,
+        pan: panDoc
+          ? {
+              ...mapServerDoc(panDoc),
+              rejectionReason:
+                panDoc.rejectionReason ??
+                status.documentRejections.pan ??
+                null,
+            }
+          : null,
+      });
+    } catch (err) {
+      setApiError(getVendorErrorMessage(err));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadExistingDocs();
+  }, [loadExistingDocs]);
 
   const setDoc = (key: DocKey, doc: KycDoc | null) => {
     setDocs(prev => ({ ...prev, [key]: doc }));
@@ -139,7 +234,105 @@ export default function BusinessScreen({ onContinue, onBack }: BusinessScreenPro
     }
   };
 
+  const handleUploadFile = async (key: DocKey, file: PickedFile) => {
+    const validation = validateFile(file, {
+      maxSizeBytes: KYC_MAX_BYTES,
+      allowedTypes: KYC_ALLOWED_MIME_TYPES,
+    });
+    if (!validation.valid) {
+      setErrors(prev => ({
+        ...prev,
+        [key]: validation.error || 'Only PDF, JPG, PNG up to 10MB allowed.',
+      }));
+      return;
+    }
+
+    setUploadingKey(key);
+    setApiError(null);
+    setErrors(prev => ({ ...prev, [key]: undefined }));
+
+    try {
+      const existing = docs[key];
+      if (existing?.id && canDeleteDoc(existing.status)) {
+        await deleteKycDocument(existing.id).catch(() => {});
+      }
+      const uploaded = await uploadKycDocument(key, file);
+      setDoc(key, mapServerDoc(uploaded));
+    } catch (err) {
+      setErrors(prev => ({
+        ...prev,
+        [key]: getVendorErrorMessage(err),
+      }));
+    } finally {
+      setUploadingKey(null);
+    }
+  };
+
+  const handleRemove = async (key: DocKey) => {
+    const existing = docs[key];
+    if (!existing) return;
+    if (!canDeleteDoc(existing.status)) {
+      setErrors(prev => ({
+        ...prev,
+        [key]: 'Only draft or rejected documents can be deleted.',
+      }));
+      return;
+    }
+    if (!existing.id) {
+      setDoc(key, null);
+      return;
+    }
+    setDeletingKey(key);
+    setApiError(null);
+    try {
+      await deleteKycDocument(existing.id);
+      setDoc(key, null);
+    } catch (err) {
+      setApiError(getVendorErrorMessage(err));
+    } finally {
+      setDeletingKey(null);
+    }
+  };
+
+  const pickSourceAndUpload = (key: DocKey) => {
+    if (uploadingKey) return;
+    Alert.alert('Upload Document', 'Choose upload source', [
+      {
+        text: 'Camera (Scan)',
+        onPress: () => {
+          pickCamera()
+            .then(files => {
+              if (files[0]) handleUploadFile(key, files[0]);
+            })
+            .catch(err => setApiError(getVendorErrorMessage(err)));
+        },
+      },
+      {
+        text: 'Photo Gallery',
+        onPress: () => {
+          pickImage()
+            .then(files => {
+              if (files[0]) handleUploadFile(key, files[0]);
+            })
+            .catch(err => setApiError(getVendorErrorMessage(err)));
+        },
+      },
+      {
+        text: 'PDF / Files',
+        onPress: () => {
+          pickDocument({ allowMultiple: false })
+            .then(files => {
+              if (files[0]) handleUploadFile(key, files[0]);
+            })
+            .catch(err => setApiError(getVendorErrorMessage(err)));
+        },
+      },
+      { text: 'Cancel', style: 'cancel' },
+    ]);
+  };
+
   const handleContinue = () => {
+    if (uploadingKey || deletingKey) return;
     const nextErrors: Partial<Record<DocKey, string>> = {};
     if (!docs.gst) {
       nextErrors.gst = 'Please upload your GST Registration Certificate';
@@ -155,45 +348,22 @@ export default function BusinessScreen({ onContinue, onBack }: BusinessScreenPro
     onContinue?.();
   };
 
-  const pickDocument = async (key: DocKey) => {
-    try {
-      const [file] = await pick({
-        mode: 'import',
-        type: [types.pdf, types.images],
-      });
-
-      if (!file) {
-        return;
-      }
-
-      if (file.size != null && file.size > MAX_SIZE_BYTES) {
-        Alert.alert(
-          'File too large',
-          `${file.name ?? 'This file'} is ${formatSize(file.size)}. Please choose a file up to 10 MB.`,
-        );
-        return;
-      }
-
-      setDoc(key, {
-        uri: file.uri,
-        name: file.name ?? 'Document',
-        size: file.size,
-      });
-    } catch (error) {
-      if (isErrorWithCode(error) && error.code === errorCodes.OPERATION_CANCELED) {
-        return;
-      }
-      Alert.alert(
-        'Upload failed',
-        'Could not open your files. Please try again.',
-      );
-    }
-  };
+  const gstBadgeLabel = docs.gst
+    ? docs.gst.status === 'rejected'
+      ? 'REJECTED'
+      : docs.gst.status === 'approved'
+        ? 'APPROVED'
+        : 'READY'
+    : 'PENDING';
 
   return (
     <SafeAreaView edges={['top', 'bottom']} style={styles.safeArea}>
       <StatusBar barStyle="dark-content" />
-      <View style={styles.content}>
+      <ScrollView
+        style={{ flex: 1 }}
+        contentContainerStyle={styles.content}
+        showsVerticalScrollIndicator={false}
+      >
         {/* Back button */}
         <Pressable
           accessibilityLabel="Go back"
@@ -208,51 +378,95 @@ export default function BusinessScreen({ onContinue, onBack }: BusinessScreenPro
         {/* Heading */}
         <Text style={styles.heading}>Business &amp; KYC Docs</Text>
 
-        {/* GST card */}
-        <View style={styles.card}>
-          <View style={styles.cardHeader}>
-            <Text style={styles.cardTitle}>GST Registration Certificate</Text>
-            <View style={[styles.badge, !docs.gst && styles.badgePending]}>
-              <Text style={[styles.badgeText, !docs.gst && styles.badgeTextPending]}>
-                {docs.gst ? 'READY' : 'PENDING'}
-              </Text>
-            </View>
-          </View>
+        {apiError ? (
+          <StatusBanner
+            message={apiError}
+            variant="error"
+            onRetry={loadExistingDocs}
+            onDismiss={() => setApiError(null)}
+            style={{ marginBottom: 14 }}
+          />
+        ) : null}
 
-          {docs.gst ? (
-            <FileRow
-              doc={docs.gst}
-              label="GST registration certificate"
-              onRemove={() => setDoc('gst', null)}
-            />
-          ) : (
-            <UploadBox
-              label="Upload GST registration certificate"
-              onPress={() => pickDocument('gst')}
-            />
-          )}
-          {!!errors.gst && <Text style={styles.errorText}>{errors.gst}</Text>}
-        </View>
-
-        {/* PAN upload */}
-        <Text style={styles.sectionLabel}>Company Pan Card</Text>
-
-        {docs.pan ? (
-          <View style={styles.card}>
-            <FileRow
-              doc={docs.pan}
-              label="company pan card"
-              onRemove={() => setDoc('pan', null)}
-            />
+        {loading ? (
+          <View style={{ paddingVertical: 32, alignItems: 'center' }}>
+            <ActivityIndicator size="small" color={GREEN} />
           </View>
         ) : (
-          <UploadBox
-            label="Upload company pan card"
-            onPress={() => pickDocument('pan')}
-          />
+          <>
+            {/* GST card */}
+            <View style={styles.card}>
+              <View style={styles.cardHeader}>
+                <Text style={styles.cardTitle}>GST Registration Certificate</Text>
+                <View
+                  style={[
+                    styles.badge,
+                    !docs.gst && styles.badgePending,
+                    docs.gst?.status === 'rejected' && styles.badgeRejected,
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.badgeText,
+                      !docs.gst && styles.badgeTextPending,
+                      docs.gst?.status === 'rejected' && styles.badgeTextRejected,
+                    ]}
+                  >
+                    {gstBadgeLabel}
+                  </Text>
+                </View>
+              </View>
+
+              {docs.gst ? (
+                <FileRow
+                  doc={docs.gst}
+                  label="GST registration certificate"
+                  deleting={deletingKey === 'gst'}
+                  onRemove={() => handleRemove('gst')}
+                />
+              ) : (
+                <UploadBox
+                  label="Upload GST registration certificate"
+                  uploading={uploadingKey === 'gst'}
+                  onPress={() => pickSourceAndUpload('gst')}
+                />
+              )}
+              {docs.gst?.rejectionReason ? (
+                <Text style={styles.errorText}>
+                  Reason: {docs.gst.rejectionReason}
+                </Text>
+              ) : null}
+              {!!errors.gst && <Text style={styles.errorText}>{errors.gst}</Text>}
+            </View>
+
+            {/* PAN upload */}
+            <Text style={styles.sectionLabel}>Company Pan Card</Text>
+
+            {docs.pan ? (
+              <View style={styles.card}>
+                <FileRow
+                  doc={docs.pan}
+                  label="company pan card"
+                  deleting={deletingKey === 'pan'}
+                  onRemove={() => handleRemove('pan')}
+                />
+                {docs.pan.rejectionReason ? (
+                  <Text style={styles.errorText}>
+                    Reason: {docs.pan.rejectionReason}
+                  </Text>
+                ) : null}
+              </View>
+            ) : (
+              <UploadBox
+                label="Upload company pan card"
+                uploading={uploadingKey === 'pan'}
+                onPress={() => pickSourceAndUpload('pan')}
+              />
+            )}
+            {!!errors.pan && <Text style={styles.errorText}>{errors.pan}</Text>}
+          </>
         )}
-        {!!errors.pan && <Text style={styles.errorText}>{errors.pan}</Text>}
-      </View>
+      </ScrollView>
 
       {/* Footer */}
       <View style={styles.footer}>
@@ -260,6 +474,8 @@ export default function BusinessScreen({ onContinue, onBack }: BusinessScreenPro
           accessibilityLabel="Continue"
           height={48}
           title="Continue"
+          loading={Boolean(uploadingKey || deletingKey)}
+          disabled={loading || Boolean(uploadingKey || deletingKey)}
           onPress={handleContinue}
         />
       </View>
@@ -340,6 +556,9 @@ const styles = StyleSheet.create({
   badgePending: {
     backgroundColor: '#F1F1F1',
   },
+  badgeRejected: {
+    backgroundColor: '#FEE2E2',
+  },
   badgeText: {
     color: GREEN,
     fontFamily: 'Manrope',
@@ -349,6 +568,9 @@ const styles = StyleSheet.create({
   },
   badgeTextPending: {
     color: '#8A8A8A',
+  },
+  badgeTextRejected: {
+    color: '#B91C1C',
   },
 
   /* uploaded file row */

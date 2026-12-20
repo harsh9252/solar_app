@@ -1,5 +1,6 @@
 import React, { ComponentRef, useRef, useState } from 'react';
 import {
+  ActivityIndicator,
   Keyboard,
   KeyboardAvoidingView,
   Platform,
@@ -15,6 +16,17 @@ import {
 import { ArrowLeft, ChevronDown } from 'lucide-react-native';
 import Svg, { Path } from 'react-native-svg';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { isApiError } from '../../../../api/errors';
+import {
+  cancelProject,
+  getCancelProjectErrorMessage,
+} from '../../../../api/projects';
+import {
+  cancelRequirement,
+  getRequirementActionErrorMessage,
+} from '../../../../api/requirements';
+import StatusBanner from '../../../components/common/StatusBanner';
+import RaiseDisputeScreen from './RaiseDisputeScreen';
 
 const GREEN = '#007E3E';
 const INK_TITLE = '#3E3E3E';
@@ -87,17 +99,23 @@ function HalfFilledHourglass() {
 }
 
 type CancelProjectScreenProps = {
+  requirementId?: string;
+  projectCode?: string;
   onBack?: () => void;
   onSubmit?: (payload: { reason: string; description: string }) => void;
   onExplore?: () => void;
+  onRaiseDispute?: () => void;
   title?: string;
   subtitle?: string;
 };
 
 export default function CancelProjectScreen({
+  requirementId,
+  projectCode,
   onBack,
   onSubmit,
   onExplore,
+  onRaiseDispute,
   title = 'Cancel Project',
   subtitle = 'Rooftop Solar 5kW',
 }: CancelProjectScreenProps) {
@@ -108,11 +126,28 @@ export default function CancelProjectScreen({
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [descriptionFocused, setDescriptionFocused] = useState(false);
   const [errors, setErrors] = useState<{ reason?: string; description?: string }>({});
+  const [apiError, setApiError] = useState<string | null>(null);
+  const [paymentMadeConflict, setPaymentMadeConflict] = useState(false);
+  const [viewingDispute, setViewingDispute] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const [isSubmitted, setIsSubmitted] = useState(false);
 
-  const handleSubmit = () => {
+  if (viewingDispute) {
+    return (
+      <RaiseDisputeScreen
+        onBack={() => setViewingDispute(false)}
+        projectTitle={subtitle}
+        projectId={projectCode || ''}
+      />
+    );
+  }
+
+  const handleSubmit = async () => {
+    if (submitting) return;
     Keyboard.dismiss();
     setDropdownOpen(false);
+    setApiError(null);
+    setPaymentMadeConflict(false);
 
     const nextErrors: { reason?: string; description?: string } = {};
     if (!reason.trim()) {
@@ -128,6 +163,41 @@ export default function CancelProjectScreen({
     }
 
     setErrors({});
+    if (projectCode) {
+      setSubmitting(true);
+      try {
+        await cancelProject(projectCode, {
+          reason: reason.trim(),
+          description: description.trim(),
+        });
+        setIsSubmitted(true);
+      } catch (err) {
+        if (isApiError(err) && (err.status === 409 || err.status === 422)) {
+          setPaymentMadeConflict(true);
+        }
+        setApiError(getCancelProjectErrorMessage(err));
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
+
+    if (requirementId) {
+      setSubmitting(true);
+      try {
+        await cancelRequirement(requirementId, {
+          reason: reason.trim(),
+          description: description.trim(),
+        });
+        setIsSubmitted(true);
+      } catch (err) {
+        setApiError(getRequirementActionErrorMessage(err));
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
+
     setIsSubmitted(true);
   };
 
@@ -208,6 +278,35 @@ export default function CancelProjectScreen({
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}
         >
+          {apiError ? (
+            <View style={{ gap: 10 }}>
+              <StatusBanner
+                message={apiError}
+                variant="error"
+                onDismiss={() => setApiError(null)}
+              />
+              {paymentMadeConflict ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Raise an issue"
+                  onPress={() => {
+                    if (onRaiseDispute) {
+                      onRaiseDispute();
+                    } else {
+                      setViewingDispute(true);
+                    }
+                  }}
+                  style={({ pressed }) => [
+                    styles.raiseIssueBtn,
+                    pressed && styles.pressed,
+                  ]}
+                >
+                  <Text style={styles.raiseIssueBtnText}>Raise an issue</Text>
+                </Pressable>
+              ) : null}
+            </View>
+          ) : null}
+
           {/* Reason to Cancel */}
           <View style={[styles.fieldGroup, styles.reasonFieldGroup]}>
             <Text style={styles.fieldLabel}>Reason to Cancel</Text>
@@ -332,10 +431,20 @@ export default function CancelProjectScreen({
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Submit cancellation request"
+            accessibilityState={{ disabled: submitting, busy: submitting }}
+            disabled={submitting}
             onPress={handleSubmit}
-            style={({ pressed }) => [styles.submitButton, pressed && styles.pressed]}
+            style={({ pressed }) => [
+              styles.submitButton,
+              submitting && styles.submitButtonDisabled,
+              pressed && !submitting && styles.pressed,
+            ]}
           >
-            <Text style={styles.submitButtonText}>Submit</Text>
+            {submitting ? (
+              <ActivityIndicator size="small" color="#FFFFFF" />
+            ) : (
+              <Text style={styles.submitButtonText}>Submit</Text>
+            )}
           </Pressable>
         </View>
       </KeyboardAvoidingView>
@@ -562,6 +671,24 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.16,
     shadowRadius: 10,
     elevation: 6,
+  },
+  submitButtonDisabled: {
+    opacity: 0.65,
+  },
+  raiseIssueBtn: {
+    height: 44,
+    borderRadius: 22,
+    borderWidth: 1.5,
+    borderColor: GREEN,
+    backgroundColor: '#F0F9F4',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  raiseIssueBtnText: {
+    fontFamily: 'Manrope',
+    fontWeight: '700',
+    fontSize: 14,
+    color: GREEN,
   },
   submitButtonText: {
     fontFamily: 'Manrope',

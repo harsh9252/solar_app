@@ -1,6 +1,8 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
+  ActivityIndicator,
   Alert,
+  Image,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -18,12 +20,27 @@ import {
   types,
 } from '@react-native-documents/picker';
 import {
+  ArrowDown,
   ArrowRight,
+  ArrowUp,
   FileText,
   Upload,
   X,
 } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import {
+  deleteRequirementFile,
+  getRequirementActionErrorMessage,
+  MAX_ELECTRICITY_BILLS,
+  MAX_REQUIREMENT_PHOTOS,
+  REQUIREMENT_FILE_MAX_BYTES,
+  RequirementDraftFile,
+} from '../../../../api/requirements';
+import { inferMimeType } from '../../../../api/upload';
+import { useSettings } from '../../../../controllers/SettingsContext';
+import { formatINR } from '../../../../utils/format';
+import AuthImage from '../../../components/common/AuthImage';
+import StatusBanner from '../../../components/common/StatusBanner';
 import {
   POST_REQUIREMENT_HEADER_BOTTOM,
   POST_REQUIREMENT_HEADER_TITLE,
@@ -39,28 +56,40 @@ const GREEN = '#007E3E';
 const INK = '#141414';
 const MUTED = '#9A9A9A';
 const PAGE = 20;
-const MAX_FILE_SIZE = 10 * 1024 * 1024;
-
-type UploadedFile = {
-  uri: string;
-  name: string;
-  size: number;
-};
 
 export type ProjectPhotoSelection = {
   files: string[];
+  photos: RequirementDraftFile[];
+  electricityBills: RequirementDraftFile[];
   notes: string;
 };
 
 type ProjectPhotoScreenProps = {
   headerTitle?: string;
+  capacityKnown?: boolean;
+  requirementId?: string;
+  initialPhotos?: RequirementDraftFile[];
+  initialBills?: RequirementDraftFile[];
+  initialNotes?: string;
+  externalErrors?: {
+    photos?: string;
+    electricityBills?: string;
+    notes?: string;
+  };
+  bannerMessage?: string | null;
+  onDismissBanner?: () => void;
+  onDraftChange?: (selection: {
+    photos: RequirementDraftFile[];
+    electricityBills: RequirementDraftFile[];
+    notes: string;
+  }) => void;
   onBack?: () => void;
   onContinue?: (selection: ProjectPhotoSelection) => void;
 };
 
-function formatFileSize(bytes: number) {
+function formatFileSize(bytes?: number) {
   if (!bytes) {
-    return 'Unknown size';
+    return 'Ready to upload';
   }
   if (bytes >= 1024 * 1024) {
     return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
@@ -80,32 +109,98 @@ function isSupportedFile(name: string, mimeType: string | null) {
     lower.endsWith('.pdf') ||
     lower.endsWith('.jpg') ||
     lower.endsWith('.jpeg') ||
-    lower.endsWith('.png')
+    lower.endsWith('.png') ||
+    lower.endsWith('.webp')
+  );
+}
+
+function isImageFile(file: RequirementDraftFile): boolean {
+  if (file.type?.startsWith('image/')) return true;
+  const lower = file.name.toLowerCase();
+  return (
+    lower.endsWith('.jpg') ||
+    lower.endsWith('.jpeg') ||
+    lower.endsWith('.png') ||
+    lower.endsWith('.webp')
   );
 }
 
 export default function ProjectPhotoScreen({
   headerTitle = 'Post Requirement',
+  capacityKnown = true,
+  requirementId,
+  initialPhotos,
+  initialBills,
+  initialNotes = '',
+  externalErrors,
+  bannerMessage,
+  onDismissBanner,
+  onDraftChange,
   onBack,
   onContinue,
 }: ProjectPhotoScreenProps) {
   const insets = useSafeAreaInsets();
+  const { capacity_estimation_fee } = useSettings();
   const notesInputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
-  const [files, setFiles] = useState<UploadedFile[]>([]);
-  const [notes, setNotes] = useState('');
+  const [files, setFiles] = useState<RequirementDraftFile[]>(initialPhotos ?? []);
+  const [bills, setBills] = useState<RequirementDraftFile[]>(initialBills ?? []);
+  const [notes, setNotes] = useState(initialNotes);
   const [notesFocused, setNotesFocused] = useState(false);
   const [fileError, setFileError] = useState<string | undefined>(undefined);
+  const [billError, setBillError] = useState<string | undefined>(undefined);
+  const [deletingKey, setDeletingKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (initialPhotos) setFiles(initialPhotos);
+  }, [initialPhotos]);
+
+  useEffect(() => {
+    if (initialBills) setBills(initialBills);
+  }, [initialBills]);
+
+  useEffect(() => {
+    setNotes(initialNotes ?? '');
+  }, [initialNotes]);
+
+  useEffect(() => {
+    if (externalErrors?.photos) setFileError(externalErrors.photos);
+    if (externalErrors?.electricityBills) {
+      setBillError(externalErrors.electricityBills);
+    }
+  }, [externalErrors]);
+
+  const emitDraft = (
+    nextPhotos = files,
+    nextBills = bills,
+    nextNotes = notes,
+  ) => {
+    onDraftChange?.({
+      photos: nextPhotos,
+      electricityBills: nextBills,
+      notes: nextNotes,
+    });
+  };
 
   const handleContinue = () => {
+    let hasError = false;
     if (files.length === 0) {
-      setFileError('Please upload at least one photo or document');
-      return;
+      setFileError('Please upload at least one roof or site photograph');
+      hasError = true;
     }
+    if (!capacityKnown && bills.length === 0) {
+      setBillError('Please upload 3 to 6 months of electricity bills');
+      hasError = true;
+    }
+    if (hasError) return;
+
     onContinue?.({
       files: files.map(file => file.uri),
+      photos: files,
+      electricityBills: bills,
       notes: notes.trim(),
     });
   };
+
   const {
     scrollRef,
     androidKeyboardInset,
@@ -113,35 +208,70 @@ export default function ProjectPhotoScreen({
     scheduleScrollToBottom,
   } = useKeyboardBottomScroll();
 
-  const handlePickFiles = async () => {
+  const handlePickFor = async (target: 'photos' | 'bills') => {
+    const currentList = target === 'photos' ? files : bills;
+    const maxAllowed =
+      target === 'photos' ? MAX_REQUIREMENT_PHOTOS : MAX_ELECTRICITY_BILLS;
+    if (currentList.length >= maxAllowed) {
+      Alert.alert(
+        'Limit reached',
+        `Maximum ${maxAllowed} ${target === 'photos' ? 'photos' : 'electricity bills'} allowed.`,
+      );
+      return;
+    }
+
     try {
       const picked = await pick({
         allowMultiSelection: true,
         type: [types.pdf, types.images],
       });
 
-      const accepted: UploadedFile[] = [];
+      const accepted: RequirementDraftFile[] = [];
       const rejected: string[] = [];
 
-      picked.forEach(file => {
-        const name = file.name ?? 'Unnamed file';
-        if (!isSupportedFile(name, file.type)) {
+      picked.forEach((file, idx) => {
+        const name = file.name ?? `file_${Date.now()}_${idx}`;
+        const mime = inferMimeType(name, file.type);
+        if (!isSupportedFile(name, mime)) {
           rejected.push(`${name} — unsupported file type`);
           return;
         }
-        if (file.size != null && file.size > MAX_FILE_SIZE) {
+        if (file.size != null && file.size > REQUIREMENT_FILE_MAX_BYTES) {
           rejected.push(`${name} — larger than 10MB`);
           return;
         }
-        accepted.push({ uri: file.uri, name, size: file.size ?? 0 });
+        accepted.push({
+          uri: file.uri,
+          name,
+          type: mime,
+          size: file.size ?? undefined,
+          category: target === 'photos' ? 'photo' : 'electricity_bill',
+        });
       });
 
       if (accepted.length > 0) {
-        setFileError(undefined);
-        setFiles(current => {
-          const existing = new Set(current.map(file => file.uri));
-          return [...current, ...accepted.filter(file => !existing.has(file.uri))];
-        });
+        const existingUris = new Set(currentList.map(item => item.uri));
+        const merged = [
+          ...currentList,
+          ...accepted.filter(item => !existingUris.has(item.uri)),
+        ].slice(0, maxAllowed);
+
+        if (target === 'photos') {
+          setFileError(undefined);
+          setFiles(merged);
+          emitDraft(merged, bills, notes);
+        } else {
+          setBillError(undefined);
+          setBills(merged);
+          emitDraft(files, merged, notes);
+        }
+
+        if (currentList.length + accepted.length > maxAllowed) {
+          Alert.alert(
+            'Limit reached',
+            `Only ${maxAllowed} ${target === 'photos' ? 'photos' : 'electricity bills'} can be attached.`,
+          );
+        }
       }
 
       if (rejected.length > 0) {
@@ -161,8 +291,43 @@ export default function ProjectPhotoScreen({
     }
   };
 
-  const removeFile = (uri: string) => {
-    setFiles(current => current.filter(file => file.uri !== uri));
+  const removeFile = async (
+    target: 'photos' | 'bills',
+    file: RequirementDraftFile,
+  ) => {
+    if (deletingKey) return;
+    if (file.isExisting && file.id && requirementId) {
+      setDeletingKey(file.id);
+      try {
+        await deleteRequirementFile(requirementId, file.id);
+      } catch (err) {
+        Alert.alert('Delete File', getRequirementActionErrorMessage(err));
+        setDeletingKey(null);
+        return;
+      }
+      setDeletingKey(null);
+    }
+
+    if (target === 'photos') {
+      const next = files.filter(item => item.uri !== file.uri);
+      setFiles(next);
+      emitDraft(next, bills, notes);
+    } else {
+      const next = bills.filter(item => item.uri !== file.uri);
+      setBills(next);
+      emitDraft(files, next, notes);
+    }
+  };
+
+  const movePhoto = (index: number, direction: -1 | 1) => {
+    const targetIdx = index + direction;
+    if (targetIdx < 0 || targetIdx >= files.length) return;
+    const next = [...files];
+    const temp = next[index];
+    next[index] = next[targetIdx];
+    next[targetIdx] = temp;
+    setFiles(next);
+    emitDraft(next, bills, notes);
   };
 
   return (
@@ -205,13 +370,24 @@ export default function ProjectPhotoScreen({
         nestedScrollEnabled
         showsVerticalScrollIndicator={false}
       >
+        {bannerMessage ? (
+          <StatusBanner
+            message={bannerMessage}
+            variant="error"
+            onDismiss={onDismissBanner}
+            style={{ marginBottom: 12 }}
+          />
+        ) : null}
+
         <Text style={styles.heading}>About your project</Text>
 
-        <Text style={styles.label}>UPLOAD ROOF OR SITE PHOTOGRAPHS</Text>
+        <Text style={styles.label}>
+          UPLOAD ROOF OR SITE PHOTOGRAPHS ({files.length}/{MAX_REQUIREMENT_PHOTOS})
+        </Text>
         <Pressable
           accessibilityLabel="Tap to upload files"
           accessibilityRole="button"
-          onPress={handlePickFiles}
+          onPress={() => handlePickFor('photos')}
           style={({ pressed }) => [
             styles.uploadCard,
             !!fileError && styles.uploadCardError,
@@ -223,7 +399,7 @@ export default function ProjectPhotoScreen({
           </View>
           <Text style={styles.uploadTitle}>Tap to upload</Text>
           <Text style={styles.uploadHint}>
-            Supports PDF, JPG, PNG up to 10MB
+            Supports PDF, JPG, PNG up to 10MB (max {MAX_REQUIREMENT_PHOTOS})
           </Text>
           {files.length > 0 ? (
             <Text style={styles.uploadCount}>
@@ -235,33 +411,184 @@ export default function ProjectPhotoScreen({
 
         {files.length > 0 ? (
           <View style={styles.fileList}>
-            {files.map(file => (
-              <View key={file.uri} style={styles.fileRow}>
-                <View style={styles.fileIcon}>
-                  <FileText size={15} color={GREEN} strokeWidth={2} />
+            {files.map((file, index) => {
+              const showImage = isImageFile(file);
+              const isDeleting = Boolean(file.id && deletingKey === file.id);
+              return (
+                <View key={file.id || file.uri} style={styles.fileRow}>
+                  {showImage ? (
+                    file.isExisting ? (
+                      <AuthImage
+                        source={{ uri: file.uri }}
+                        style={styles.fileThumb}
+                        resizeMode="cover"
+                      />
+                    ) : (
+                      <Image
+                        source={{ uri: file.uri }}
+                        style={styles.fileThumb}
+                        resizeMode="cover"
+                      />
+                    )
+                  ) : (
+                    <View style={styles.fileIcon}>
+                      <FileText size={15} color={GREEN} strokeWidth={2} />
+                    </View>
+                  )}
+                  <View style={styles.fileCopy}>
+                    <Text numberOfLines={1} style={styles.fileName}>
+                      {file.name}
+                    </Text>
+                    <Text style={styles.fileMeta}>
+                      {formatFileSize(file.size)} ·{' '}
+                      {file.isExisting ? 'Uploaded' : 'Ready to upload'}
+                    </Text>
+                  </View>
+                  {files.length > 1 ? (
+                    <View style={styles.reorderGroup}>
+                      <Pressable
+                        accessibilityLabel={`Move ${file.name} up`}
+                        accessibilityRole="button"
+                        disabled={index === 0}
+                        hitSlop={6}
+                        onPress={() => movePhoto(index, -1)}
+                        style={[
+                          styles.reorderBtn,
+                          index === 0 && styles.reorderBtnDisabled,
+                        ]}
+                      >
+                        <ArrowUp size={13} color={MUTED} strokeWidth={2.2} />
+                      </Pressable>
+                      <Pressable
+                        accessibilityLabel={`Move ${file.name} down`}
+                        accessibilityRole="button"
+                        disabled={index === files.length - 1}
+                        hitSlop={6}
+                        onPress={() => movePhoto(index, 1)}
+                        style={[
+                          styles.reorderBtn,
+                          index === files.length - 1 && styles.reorderBtnDisabled,
+                        ]}
+                      >
+                        <ArrowDown size={13} color={MUTED} strokeWidth={2.2} />
+                      </Pressable>
+                    </View>
+                  ) : null}
+                  <Pressable
+                    accessibilityLabel={`Remove ${file.name}`}
+                    accessibilityRole="button"
+                    disabled={isDeleting}
+                    hitSlop={8}
+                    onPress={() => removeFile('photos', file)}
+                    style={({ pressed }) => [
+                      styles.removeButton,
+                      pressed && styles.pressed,
+                    ]}
+                  >
+                    {isDeleting ? (
+                      <ActivityIndicator size="small" color={MUTED} />
+                    ) : (
+                      <X size={14} color={MUTED} strokeWidth={2.2} />
+                    )}
+                  </Pressable>
                 </View>
-                <View style={styles.fileCopy}>
-                  <Text numberOfLines={1} style={styles.fileName}>
-                    {file.name}
-                  </Text>
-                  <Text style={styles.fileMeta}>
-                    {formatFileSize(file.size)} · Uploaded successfully
-                  </Text>
-                </View>
-                <Pressable
-                  accessibilityLabel={`Remove ${file.name}`}
-                  accessibilityRole="button"
-                  hitSlop={8}
-                  onPress={() => removeFile(file.uri)}
-                  style={({ pressed }) => [
-                    styles.removeButton,
-                    pressed && styles.pressed,
-                  ]}
-                >
-                  <X size={14} color={MUTED} strokeWidth={2.2} />
-                </Pressable>
+              );
+            })}
+          </View>
+        ) : null}
+
+        {!capacityKnown ? (
+          <View style={styles.billsBlock}>
+            <Text style={[styles.label, styles.notesLabel]}>
+              ELECTRICITY BILLS (3–6 MONTHS) ({bills.length}/{MAX_ELECTRICITY_BILLS})
+            </Text>
+            {capacity_estimation_fee !== null ? (
+              <Text style={styles.feeHint}>
+                {formatINR(capacity_estimation_fee)} will be charged for capacity
+                estimation (status: pending).
+              </Text>
+            ) : null}
+            <Pressable
+              accessibilityLabel="Tap to upload electricity bills"
+              accessibilityRole="button"
+              onPress={() => handlePickFor('bills')}
+              style={({ pressed }) => [
+                styles.uploadCard,
+                !!billError && styles.uploadCardError,
+                pressed && styles.pressed,
+              ]}
+            >
+              <View style={styles.uploadIcon}>
+                <Upload size={20} color={GREEN} strokeWidth={2.2} />
               </View>
-            ))}
+              <Text style={styles.uploadTitle}>Upload electricity bills</Text>
+              <Text style={styles.uploadHint}>
+                3 to 6 months bills (PDF, JPG, PNG up to 10MB)
+              </Text>
+              {bills.length > 0 ? (
+                <Text style={styles.uploadCount}>
+                  {bills.length} bill{bills.length > 1 ? 's' : ''} selected
+                </Text>
+              ) : null}
+            </Pressable>
+            {billError ? <Text style={styles.errorText}>{billError}</Text> : null}
+
+            {bills.length > 0 ? (
+              <View style={styles.fileList}>
+                {bills.map(bill => {
+                  const showImage = isImageFile(bill);
+                  const isDeleting = Boolean(bill.id && deletingKey === bill.id);
+                  return (
+                    <View key={bill.id || bill.uri} style={styles.fileRow}>
+                      {showImage ? (
+                        bill.isExisting ? (
+                          <AuthImage
+                            source={{ uri: bill.uri }}
+                            style={styles.fileThumb}
+                            resizeMode="cover"
+                          />
+                        ) : (
+                          <Image
+                            source={{ uri: bill.uri }}
+                            style={styles.fileThumb}
+                            resizeMode="cover"
+                          />
+                        )
+                      ) : (
+                        <View style={styles.fileIcon}>
+                          <FileText size={15} color={GREEN} strokeWidth={2} />
+                        </View>
+                      )}
+                      <View style={styles.fileCopy}>
+                        <Text numberOfLines={1} style={styles.fileName}>
+                          {bill.name}
+                        </Text>
+                        <Text style={styles.fileMeta}>
+                          {formatFileSize(bill.size)} · Electricity bill
+                        </Text>
+                      </View>
+                      <Pressable
+                        accessibilityLabel={`Remove ${bill.name}`}
+                        accessibilityRole="button"
+                        disabled={isDeleting}
+                        hitSlop={8}
+                        onPress={() => removeFile('bills', bill)}
+                        style={({ pressed }) => [
+                          styles.removeButton,
+                          pressed && styles.pressed,
+                        ]}
+                      >
+                        {isDeleting ? (
+                          <ActivityIndicator size="small" color={MUTED} />
+                        ) : (
+                          <X size={14} color={MUTED} strokeWidth={2.2} />
+                        )}
+                      </Pressable>
+                    </View>
+                  );
+                })}
+              </View>
+            ) : null}
           </View>
         ) : null}
 
@@ -278,7 +605,10 @@ export default function ProjectPhotoScreen({
             importantForAutofill="no"
             multiline
             onBlur={() => setNotesFocused(false)}
-            onChangeText={setNotes}
+            onChangeText={val => {
+              setNotes(val);
+              emitDraft(files, bills, val);
+            }}
             onContentSizeChange={() => {
               if (notesFocused) {
                 scheduleScrollToBottom(40);
@@ -373,6 +703,16 @@ const styles = StyleSheet.create({
     letterSpacing: 0.9,
     textTransform: 'uppercase',
   },
+  feeHint: {
+    marginTop: 6,
+    color: GREEN,
+    fontFamily: 'Manrope',
+    fontSize: 12.5,
+    fontWeight: '600',
+  },
+  billsBlock: {
+    marginTop: 4,
+  },
 
   uploadCard: {
     alignItems: 'center',
@@ -435,10 +775,16 @@ const styles = StyleSheet.create({
     borderColor: '#EFEFEF',
     backgroundColor: '#FFFFFF',
   },
+  fileThumb: {
+    width: 36,
+    height: 36,
+    borderRadius: 8,
+    backgroundColor: '#F3F4F6',
+  },
   fileIcon: {
-    width: 30,
-    height: 30,
-    borderRadius: 15,
+    width: 36,
+    height: 36,
+    borderRadius: 8,
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: '#EAF6EE',
@@ -455,6 +801,22 @@ const styles = StyleSheet.create({
     fontFamily: 'Manrope',
     fontSize: 10.5,
     fontWeight: '400',
+  },
+  reorderGroup: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  reorderBtn: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    backgroundColor: '#F4F5F2',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  reorderBtnDisabled: {
+    opacity: 0.35,
   },
   removeButton: {
     width: 24,

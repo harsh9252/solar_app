@@ -3,6 +3,9 @@
  */
 
 import { get, QueryValue } from './client';
+import { getStorageJson, setStorageJson } from '../utils/storage';
+
+const LOCATIONS_STORAGE_KEY = 'zbe_locations';
 
 export interface PublicSettings {
   bid_unlock_fee?: number;
@@ -267,7 +270,17 @@ export const getLocations = async (options?: {
     .then(raw => {
       const normalized = normalizeLocations(raw);
       cachedLocations = normalized;
+      setStorageJson(LOCATIONS_STORAGE_KEY, normalized).catch(() => {});
       return normalized;
+    })
+    .catch(async err => {
+      const offlineCached =
+        await getStorageJson<LocationsResponse>(LOCATIONS_STORAGE_KEY);
+      if (offlineCached && Array.isArray(offlineCached.states) && offlineCached.states.length > 0) {
+        cachedLocations = offlineCached;
+        return offlineCached;
+      }
+      throw err;
     })
     .finally(() => {
       inFlightLocations = null;
