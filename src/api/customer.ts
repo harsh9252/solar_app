@@ -5,6 +5,7 @@
  * the 20 req/min/IP rate limit on customer account endpoints.
  */
 
+import { NativeModules } from 'react-native';
 import { del, get, patch, post, put } from './client';
 import { ApiError } from './errors';
 import { buildFormData, PickedFile, validateFile } from './upload';
@@ -292,15 +293,17 @@ async function resolveFileSize(file: PickedFile): Promise<number | undefined> {
     // Not installed
   }
   try {
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
-    const RNFS = require('react-native-fs');
-    const fs = RNFS?.default ?? RNFS;
-    if (fs && typeof fs.stat === 'function') {
-      const normalizedPath = file.uri.replace(/^file:\/\//, '');
-      const stat = await fs.stat(normalizedPath);
-      const sizeNum = Number(stat?.size);
-      if (!Number.isNaN(sizeNum) && sizeNum >= 0) {
-        return sizeNum;
+    if (NativeModules?.RNFSManager) {
+      // eslint-disable-next-line @typescript-eslint/no-var-requires
+      const RNFS = require('react-native-fs');
+      const fs = RNFS?.default ?? RNFS;
+      if (fs && typeof fs.stat === 'function') {
+        const normalizedPath = file.uri.replace(/^file:\/\//, '');
+        const stat = await fs.stat(normalizedPath);
+        const sizeNum = Number(stat?.size);
+        if (!Number.isNaN(sizeNum) && sizeNum >= 0) {
+          return sizeNum;
+        }
       }
     }
   } catch {

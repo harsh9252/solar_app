@@ -8,6 +8,7 @@ import {
   Text,
   View,
   TextInput,
+  ActivityIndicator,
 } from 'react-native';
 import { ArrowLeft, Calendar, Check, FileText } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -45,7 +46,8 @@ export default function VendorAMCScheduleVisitScreen({
   contractId,
 }: VendorAMCScheduleVisitProps) {
   const insets = useSafeAreaInsets();
-  const { dlp_vendor_response_hours } = useSettings();
+  const { settings } = useSettings();
+  const dlp_vendor_response_hours = settings?.dlp_vendor_response_hours;
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [scheduled, setScheduled] = useState(false);
@@ -134,7 +136,7 @@ export default function VendorAMCScheduleVisitScreen({
 
       {/* ==================================================================
           1. HEADER BLOCK
-         ================================================================== */
+         ================================================================== */}
       <View style={styles.headerBlock}>
         <View style={styles.headerContentRow}>
           <Pressable
@@ -151,7 +153,8 @@ export default function VendorAMCScheduleVisitScreen({
       </View>
 
       {!loading && !scheduled && !completed ? (
-        <View style={styles.formSection}>
+        <>
+          <View style={styles.formSection}>
           <Text style={styles.formTitle}>Schedule AMC Visit</Text>
           <Text style={styles.formSubtitle}>
             Select a date and provide notes for the service visit
@@ -177,14 +180,14 @@ export default function VendorAMCScheduleVisitScreen({
               numberOfLines={3}
               placeholder="Visit notes..."
               value={scheduleForm.notes}
-              onChangeText={setScheduleForm => setScheduleForm({ ...scheduleForm, notes: scheduleForm.notes })}
+              onChangeText={notes => setScheduleForm(prev => ({ ...prev, notes }))}
             />
           </View>
 
           {/* Deadline Information */}
           <View style={styles.deadlineSection}>
             <Text style={styles.deadlineLabel}>
-              Response Deadline: {dlp_vendor_response_hours ? dlp_vendor_response_hours + ' hours' : 'N/A'}
+              Response Deadline: {dlp_vendor_response_hours ? `${dlp_vendor_response_hours} hours` : 'N/A'}
             </Text>
             <Text style={styles.deadlineNote}>
               Complete visit within deadline or request extension
@@ -203,6 +206,7 @@ export default function VendorAMCScheduleVisitScreen({
             <Text style={styles.btnText}>Schedule Visit</Text>
           </Pressable>
         </View>
+        </>
       ) : scheduled ? (
         <View style={styles.successSection}>
           <Text style={styles.successText}>Visit Scheduled Successfully</Text>
@@ -335,7 +339,7 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     backgroundColor: '#E8F5E9',
     borderRadius: 8,
-    marginBottom: insets.bottom + 20,
+    marginBottom: 20,
   },
   successText: {
     fontFamily: BRICOLAGE_BOLD_FONT,
@@ -352,7 +356,7 @@ const styles = StyleSheet.create({
     padding: 20,
     backgroundColor: '#FFF0F0',
     borderRadius: 8,
-    marginBottom: insets.bottom + 20,
+    marginBottom: 20,
   },
   errorText: {
     color: '#EF4444',
@@ -361,7 +365,7 @@ const styles = StyleSheet.create({
   },
   actionBar: {
     paddingHorizontal: 20,
-    paddingBottom: insets.bottom + 20,
+    paddingBottom: 20,
     gap: 12,
   },
   backBtn: {
@@ -377,5 +381,30 @@ const styles = StyleSheet.create({
     fontSize: 14,
     color: '#1E7D32',
     marginLeft: 8,
+  },
+  actionButtons: {
+    paddingHorizontal: 20,
+    paddingTop: 10,
+    paddingBottom: 20,
+    gap: 12,
+  },
+  btnPrimary: {
+    height: 50,
+    backgroundColor: GREEN,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  btnPrimaryPressed: {
+    backgroundColor: '#006633',
+  },
+  btnText: {
+    fontFamily: BRICOLAGE_BOLD_FONT,
+    fontWeight: BRICOLAGE_BOLD_WEIGHT,
+    fontSize: 16,
+    color: '#FFFFFF',
+  },
+  pressed: {
+    opacity: 0.7,
   },
 });

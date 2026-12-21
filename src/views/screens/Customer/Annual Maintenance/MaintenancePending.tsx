@@ -10,6 +10,7 @@ import {
   ActivityIndicator,
 } from 'react-native';
 import { ArrowLeft, Plus } from 'lucide-react-native';
+import Svg, { Path } from 'react-native-svg';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { getMyAmcRequirements } from '../../../../api/amc';
 import { ApiError } from '../../../../api/errors';
@@ -73,7 +74,17 @@ export default function MaintenancePending({
       try {
         const result = await getMyAmcRequirements();
         if (result.success && result.requirements) {
-          setRequirements(result.requirements);
+          const mapped: MaintenanceContractItem[] = result.requirements.map((req) => ({
+            id: req.id,
+            title: req.projectCode,
+            planName: req.coverage,
+            validity: '',
+            nextVisit: '',
+            visitsConsumed: 0,
+            totalVisits: req.visitsPerYear,
+            status: 'pending',
+          }));
+          setRequirements(mapped);
         }
       } catch (err: any) {
         console.error('Failed to fetch AMC requirements:', err);
@@ -100,7 +111,7 @@ export default function MaintenancePending({
 
       {/* ==================================================================
           1. HEADER BLOCK
-         ================================================================== */
+         ================================================================== */}
       <View style={styles.headerBlock}>
         <View style={styles.headerContentRow}>
           <Pressable
@@ -118,7 +129,7 @@ export default function MaintenancePending({
 
       {/* ==================================================================
           2. REQUIREMENTS LIST
-         ================================================================== */
+         ================================================================== */}
       {requirements.length > 0 ? (
         <View style={styles.requirementsList}>
           {requirements.map((req) => (
@@ -195,17 +206,17 @@ export default function MaintenancePending({
               </View>
 
               <View style={styles.requirementBottomRow}>
-                <View style={requirementsConsumedStyle}>
-                  <Text style={requirementsConsumedLabel}>
+                <View style={styles.requirementsConsumedStyle}>
+                  <Text style={styles.requirementsConsumedLabel}>
                     Visits Consumed
                   </Text>
-                  <Text style={requirementsConsumedValue}>
+                  <Text style={styles.requirementsConsumedValue}>
                     {req.visitsConsumed}/{req.totalVisits}
                   </Text>
                 </View>
 
                 <View style={styles.progressStyle}>
-                  <Text style={requirementsProgressText}>
+                  <Text style={styles.requirementsProgressText}>
                     {Math.round(
                       (req.visitsConsumed / Math.max(req.totalVisits, 1)) * 100
                     )}%
@@ -231,6 +242,9 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: '#FAFAFA',
   },
+  pressed: {
+    opacity: 0.85,
+  },
   headerBlock: {
     width: '100%',
     height: 125,
@@ -255,7 +269,7 @@ const styles = StyleSheet.create({
   },
   headerTitle: {
     fontFamily: BRICOLAGE_BOLD_FONT,
-    fontWeight: BRICOLAGE_EXTRABOLD_WEIGHT,
+    fontWeight: BRICOLAGE_BOLD_WEIGHT,
     fontSize: 24,
     lineHeight: 24,
     color: '#FFFFFF',
@@ -270,9 +284,17 @@ const styles = StyleSheet.create({
     padding: 16,
     backgroundColor: '#FFFFFF',
     borderRadius: 12,
+    flexDirection: 'column',
+    gap: 12,
+  },
+  requirementTopRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
+  },
+  requirementDetails: {
+    flex: 1,
+    gap: 2,
   },
   requirementIcon: {
     width: 48,
@@ -326,12 +348,13 @@ const styles = StyleSheet.create({
   },
   emptyState: {
     padding: 40,
-    textAlign: 'center',
-    color: MUTED_GRAY,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   emptyText: {
     fontFamily: 'Manrope',
     fontSize: 14,
     color: MUTED_GRAY,
+    textAlign: 'center',
   },
 });

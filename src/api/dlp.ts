@@ -226,16 +226,3 @@ export function rejectDlpResolution(
     { auth: true },
   );
 }
-
-export type { 
-  DlpStatus, 
-  DlpRecord, 
-  DlpRequest, 
-  DlpVendorResponse, 
-  DlpCustomerResolution, 
-  DlpRecordListItem, 
-  DlpRequestListItem, 
-  RaiseDlpRequestOptions,
-  DlpVendorResponse,
-  DlpCustomerResolution
-};

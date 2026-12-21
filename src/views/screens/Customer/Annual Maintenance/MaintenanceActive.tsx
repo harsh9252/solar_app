@@ -195,7 +195,7 @@ export default function MaintenanceActive({
 
       {/* ==================================================================
           1. HEADER BLOCK (width: 390, height: 222, background: #111111)
-         ================================================================== */
+         ================================================================== */}
       <View
         style={[
           styles.headerBlock,
@@ -223,7 +223,7 @@ export default function MaintenanceActive({
 
       {/* ==================================================================
           2. CONFIGURATION ROW (mode-aware: bidding / plans / both)
-         ================================================================== */
+         ================================================================== */}
       {amcConfig ? (
         <View style={styles.configRow}>
           <Text style={styles.configLabel}>AMC Mode: {amcConfig.mode.toUpperCase()}</Text>
@@ -236,7 +236,7 @@ export default function MaintenanceActive({
 
       {/* ==================================================================
           3. FILTER TABS (Pending, Active, Expired)
-         ================================================================== */
+         ================================================================== */}
       <View style={styles.filterTabsRow}>
         {/* Pending Tab */}
         <Pressable
@@ -274,7 +274,7 @@ export default function MaintenanceActive({
 
       {/* ==================================================================
           3. CONTENT AREA
-         ================================================================== */
+         ================================================================== */}
       <View style={styles.contentArea}>
         {/* Loading state */}
         {loadingConfig && <ActivityIndicator size="large" color="#007E3E" />}
@@ -326,7 +326,7 @@ export default function MaintenanceActive({
         )}
 
         {/* Raise Request Button */}
-        <View style={styles.raiseRequestBtn}>
+        <View style={[styles.raiseRequestBtn, { marginBottom: insets.bottom + 20 }]}>
           <Pressable
             accessibilityLabel="Raise AMC Requirement"
             accessibilityRole="button"
@@ -400,6 +400,11 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '500',
     color: GREEN,
+  },
+  configRowLoading: {
+    padding: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
 
   /* Filter Tabs */
@@ -521,7 +526,37 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
     marginHorizontal: 20,
-    marginBottom: insets.bottom + 20,
+    marginBottom: 20,
     opacity: 1,
+  },
+  contentArea: {
+    flex: 1,
+  },
+  noSubscriptions: {
+    marginHorizontal: 20,
+    marginVertical: 12,
+    padding: 16,
+    backgroundColor: '#F9FAFB',
+    borderRadius: 8,
+    alignItems: 'center',
+  },
+  noSubscriptionsText: {
+    fontFamily: 'Manrope',
+    fontSize: 13,
+    color: MUTED_GRAY,
+  },
+  raiseBtn: {
+    width: '100%',
+    height: 42,
+    borderRadius: 42,
+    backgroundColor: GREEN,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  raiseBtnText: {
+    fontFamily: 'Manrope',
+    fontWeight: '600',
+    fontSize: 14,
+    color: '#FFFFFF',
   },
 });

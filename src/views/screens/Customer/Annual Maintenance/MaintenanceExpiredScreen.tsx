@@ -10,6 +10,7 @@ import {
   ActivityIndicator,
 } from 'react-native';
 import { ArrowLeft } from 'lucide-react-native';
+import Svg, { Path } from 'react-native-svg';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { getMyAmcRequirements } from '../../../../api/amc';
 import { ApiError } from '../../../../api/errors';
@@ -74,9 +75,18 @@ export default function MaintenanceExpiredScreen({
         const result = await getMyAmcRequirements();
         if (result.success && result.requirements) {
           // Filter for expired status
-          const expired = result.requirements.filter(
-            (req) => req.status === 'expired'
-          );
+          const expired: MaintenanceContractItem[] = result.requirements
+            .filter((req) => (req as any).status === 'expired')
+            .map((req) => ({
+              id: req.id,
+              title: req.projectCode,
+              planName: req.coverage,
+              validity: '',
+              nextVisit: '',
+              visitsConsumed: 0,
+              totalVisits: req.visitsPerYear,
+              status: 'expired',
+            }));
           setRequirements(expired);
         }
       } catch (err: any) {
@@ -104,7 +114,7 @@ export default function MaintenanceExpiredScreen({
 
       {/* ==================================================================
           1. HEADER BLOCK
-         ================================================================== */
+         ================================================================== */}
       <View style={styles.headerBlock}>
         <View style={styles.headerContentRow}>
           <Pressable
@@ -122,7 +132,7 @@ export default function MaintenanceExpiredScreen({
 
       {/* ==================================================================
           2. REQUIREMENTS LIST
-         ================================================================== */
+         ================================================================== */}
       {requirements.length > 0 ? (
         <View style={styles.requirementsList}>
           {requirements.map((req) => (
@@ -199,17 +209,17 @@ export default function MaintenanceExpiredScreen({
               </View>
 
               <View style={styles.requirementBottomRow}>
-                <View style={requirementsConsumedStyle}>
-                  <Text style={requirementsConsumedLabel}>
+                <View style={styles.requirementsConsumedStyle}>
+                  <Text style={styles.requirementsConsumedLabel}>
                     Visits Consumed
                   </Text>
-                  <Text style={requirementsConsumedValue}>
+                  <Text style={styles.requirementsConsumedValue}>
                     {req.visitsConsumed}/{req.totalVisits}
                   </Text>
                 </View>
 
-                <View style={requirementsProgressStyle}>
-                  <Text style={requirementsProgressText}>
+                <View style={styles.progressStyle}>
+                  <Text style={styles.requirementsProgressText}>
                     {Math.round(
                       (req.visitsConsumed / Math.max(req.totalVisits, 1)) * 100
                     )}%
@@ -235,6 +245,9 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: '#FAFAFA',
   },
+  pressed: {
+    opacity: 0.85,
+  },
   headerBlock: {
     width: '100%',
     height: 125,
@@ -259,7 +272,7 @@ const styles = StyleSheet.create({
   },
   headerTitle: {
     fontFamily: BRICOLAGE_BOLD_FONT,
-    fontWeight: BRICOLAGE_EXTRABOLD_WEIGHT,
+    fontWeight: BRICOLAGE_BOLD_WEIGHT,
     fontSize: 24,
     lineHeight: 24,
     color: '#FFFFFF',
@@ -274,9 +287,22 @@ const styles = StyleSheet.create({
     padding: 16,
     backgroundColor: '#FFFFFF',
     borderRadius: 12,
+    flexDirection: 'column',
+    gap: 12,
+  },
+  requirementTopRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
+  },
+  requirementDetails: {
+    flex: 1,
+    gap: 2,
+  },
+  requirementBottomRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
   },
   requirementIcon: {
     width: 48,
@@ -324,12 +350,13 @@ const styles = StyleSheet.create({
   },
   emptyState: {
     padding: 40,
-    textAlign: 'center',
-    color: MUTED_GRAY,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   emptyText: {
     fontFamily: 'Manrope',
     fontSize: 14,
     color: MUTED_GRAY,
+    textAlign: 'center',
   },
 });

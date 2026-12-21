@@ -103,7 +103,7 @@ export default function B2BMyProjectsScreen({
 
       {/* ==================================================================
           1. HEADER BLOCK
-         ================================================================== */
+         ================================================================== */}
       <View style={styles.headerBlock}>
         <View style={styles.headerContentRow}>
           <Pressable
@@ -120,7 +120,7 @@ export default function B2BMyProjectsScreen({
       </View>
 
       {!loading && profile ? (
-        <View style={styles.contentArea}>
+        <View style={[styles.contentArea, { paddingBottom: insets.bottom + 20 }]}>
           {/* Mode Switch */}
           {profile.eligibility.canList && (
             <View style={styles.modeSwitch}>
@@ -161,8 +161,8 @@ export default function B2BMyProjectsScreen({
                       </Text>
                     </View>
                   </View>
-                </View>
-              ))
+                ))}
+              </View>
             ) : (
               <View style={styles.emptyState}>
                 <Text style={styles.emptyText}>
@@ -171,25 +171,25 @@ export default function B2BMyProjectsScreen({
               </View>
             )}
           </View>
-        ) : (
-          <View style={styles.emptyState}>
-            <Text style={styles.emptyText}>
-              No B2B data available
-            </Text>
-          </View>
-        )}
-
-        {/* Action Button */}
-        <View style={styles.actionButton}>
-          <Pressable
-            accessibilityLabel="Post New Listing"
-            accessibilityRole="button"
-            onPress={() => console.log('Post listing')}
-            style={styles.btn}
-          >
-            <Text style={styles.btnText}>Post Listing</Text>
-          </Pressable>
         </View>
+      ) : (
+        <View style={styles.emptyState}>
+          <Text style={styles.emptyText}>
+            No B2B data available
+          </Text>
+        </View>
+      )}
+
+      {/* Action Button */}
+      <View style={[styles.actionButton, { marginBottom: insets.bottom + 20 }]}>
+        <Pressable
+          accessibilityLabel="Post New Listing"
+          accessibilityRole="button"
+          onPress={() => console.log('Post listing')}
+          style={styles.btn}
+        >
+          <Text style={styles.btnText}>Post Listing</Text>
+        </Pressable>
       </View>
     </View>
   );
@@ -234,7 +234,7 @@ const styles = StyleSheet.create({
   },
   contentArea: {
     paddingHorizontal: 20,
-    paddingBottom: insets.bottom + 20,
+    paddingBottom: 20,
   },
   modeSwitch: {
     marginBottom: 16,
@@ -248,7 +248,7 @@ const styles = StyleSheet.create({
     borderRadius: 16,
     borderWidth: 1,
     borderColor: BORDER_LIGHT,
-    backgroundColor: mode === 'available' ? '#E8F5E9' : '#FFFFFF',
+    backgroundColor: '#FFFFFF',
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: 8,
@@ -309,7 +309,7 @@ const styles = StyleSheet.create({
   },
   actionButton: {
     marginHorizontal: 20,
-    marginBottom: insets.bottom + 20,
+    marginBottom: 20,
   },
   btn: {
     width: '100%',

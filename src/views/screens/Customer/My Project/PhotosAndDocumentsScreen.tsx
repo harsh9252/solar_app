@@ -332,7 +332,9 @@ export default function PhotosAndDocumentsScreen({
             resolvedCode ? (
               <RefreshControl
                 refreshing={refreshing}
-                onRefresh={refresh}
+                onRefresh={() => {
+                  void refresh();
+                }}
                 colors={[GREEN]}
                 tintColor={GREEN}
               />

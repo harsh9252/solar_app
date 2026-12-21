@@ -99,5 +99,3 @@ export function getMyTickets(): Promise<{
 }> {
   return get('/support/tickets', { auth: true });
 }
-
-export type { SupportTicket, Attachment, TicketListItem, RaiseTicketOptions, AddTicketCommentOptions, RaiseTicketResponse };

@@ -211,7 +211,7 @@ export default function CompletionOtpScreen({
 
   // Countdown timer
   useEffect(() => {
-    let timeoutId: NodeJS.Timeout;
+    let timeoutId: ReturnType<typeof setTimeout>;
     if (resendDisabled && resendCountdown > 0) {
       timeoutId = setTimeout(() => {
         setResendCountdown(prev => prev - 1);
@@ -315,7 +315,7 @@ export default function CompletionOtpScreen({
 
       {/* ==================================================================
           FIXED BOTTOM BUTTON (Verify & Complete Project)
-         ================================================================== */
+         ================================================================== */}
       <View
         style={[styles.bottomBar, { paddingBottom: Math.max(insets.bottom + 12, 16) }]}
       >
@@ -337,23 +337,23 @@ export default function CompletionOtpScreen({
             {isLocked ? 'Account Locked' : 'Verify & Complete Project'}
           </Text>
         </Pressable>
-      </View>
 
-      {/* Resend OTP Link */}
-      {!isLocked && (
-        <View style={styles.resendContainer}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Resend OTP"
-            onPress={handleResend}
-            style={styles.resendBtn}
-          >
-            <Text style={styles.resendBtnText}>
-              {resendDisabled ? `Resend in ${resendCountdown}s` : 'Resend OTP'}
-            </Text>
-          </Pressable>
-        </View>
-      )}
+        {/* Resend OTP Link */}
+        {!isLocked && (
+          <View style={styles.resendContainer}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Resend OTP"
+              onPress={handleResend}
+              style={styles.resendBtn}
+            >
+              <Text style={styles.resendBtnText}>
+                {resendDisabled ? `Resend in ${resendCountdown}s` : 'Resend OTP'}
+              </Text>
+            </Pressable>
+          </View>
+        )}
+      </View>
     </View>
   );
 }

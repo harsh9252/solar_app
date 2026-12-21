@@ -109,7 +109,7 @@ export default function VendorAMCVisitDetailsScreen({
 
       {/* ==================================================================
           1. HEADER BLOCK
-         ================================================================== */
+         ================================================================== */}
       <View style={styles.headerBlock}>
         <View style={styles.headerContentRow}>
           <Pressable
@@ -152,7 +152,7 @@ export default function VendorAMCVisitDetailsScreen({
 
       {/* ==================================================================
           2. REPORT SECTION
-         ================================================================== */
+         ================================================================== */}
       {loading ? null : (
         <View style={styles.reportSection}>
           <Text style={styles.reportLabel}>Service Report</Text>
@@ -169,7 +169,7 @@ export default function VendorAMCVisitDetailsScreen({
 
       {/* ==================================================================
           3. FILES AND PHOTOS
-         ================================================================== */
+         ================================================================== */}
       {loading ? null : (
         <View style={styles.filesSection}>
           <Text style={styles.filesLabel}>Attachments ({files.length + photos.length})</Text>
@@ -192,7 +192,7 @@ export default function VendorAMCVisitDetailsScreen({
 
       {/* ==================================================================
           4. ERROR STATE
-         ================================================================== */
+         ================================================================== */}
       {error && <View style={styles.errorState}><Text style={styles.errorText}>{error}</Text></View>}
     </View>
   );

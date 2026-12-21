@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useEffect, useState, useRef } from 'react';
 import {
   Platform,
   View,
@@ -11,8 +11,8 @@ import {
 } from 'react-native';
 import { ArrowLeft, Check } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { raiseTicket, getMyTickets } from '../../../../api/support';
-import { ApiError } from '../../../../api/errors';
+import { raiseTicket, getMyTickets } from '../../../api/support';
+import { ApiError } from '../../../api/errors';
 
 const GREEN = '#007E3E';
 const INK_DARK = '#141414';
@@ -48,8 +48,9 @@ export default function ContactUsScreen({
   const [error, setError] = useState<string | null>(null);
   const [tickets, setTickets] = useState<any[]>([]);
   const [myTicketsLoading, setMyTicketsLoading] = useState(true);
-  const [subjectInputRef, setSubjectInputRef] = useRef<any>(null);
-  const [descriptionInputRef, setDescriptionInputRef] = useRef<any>(null);
+  const [focusedField, setFocusedField] = useState<'subject' | 'description' | null>(null);
+  const subjectInputRef = useRef<any>(null);
+  const descriptionInputRef = useRef<any>(null);
 
   // Fetch my tickets on mount
   useEffect(() => {
@@ -85,7 +86,7 @@ export default function ContactUsScreen({
         type,
         category,
         subject: subject.trim(),
-        description: description.trim(),
+        message: description.trim(),
         attachments: [],
       });
 
@@ -110,7 +111,11 @@ export default function ContactUsScreen({
   };
 
   // Load type options based on category
-  const typeOptions = [
+  const typeOptions: Array<{
+    label: string;
+    value: 'help' | 'contact' | 'complaint';
+    description: string;
+  }> = [
     { label: 'Help/Support', value: 'help', description: 'General help and support' },
     { label: 'Contact Us', value: 'contact', description: 'Get in touch with us' },
     { label: 'Complaint', value: 'complaint', description: ' lodge a complaint' },
@@ -122,7 +127,7 @@ export default function ContactUsScreen({
 
       {/* ==================================================================
           1. HEADER BLOCK (Dark Background with Back Button & Title)
-         ================================================================== */
+         ================================================================== */}
       <View
         style={[
           styles.headerBlock,

@@ -788,7 +788,9 @@ export default function BidsReceivedScreen({
           usingApi ? (
             <RefreshControl
               refreshing={live.refreshing}
-              onRefresh={live.refresh}
+              onRefresh={() => {
+                void live.refresh();
+              }}
               colors={[GREEN]}
               tintColor={GREEN}
             />

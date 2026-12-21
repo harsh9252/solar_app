@@ -10,10 +10,11 @@ import {
   ActivityIndicator,
 } from 'react-native';
 import { ArrowLeft, Plus, Sun } from 'lucide-react-native';
+import Svg, { Defs, RadialGradient, Stop, Rect, Line } from 'react-native-svg';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { getDlpRecords, raiseDlpRequest } from '../../../../api/dlp';
-import { ApiError } from '../../../../api/errors';
-import { useSettings } from '../../../../controllers/SettingsContext';
+import { getDlpRecords, raiseDlpRequest } from '../../../api/dlp';
+import { ApiError } from '../../../api/errors';
+import { useSettings } from '../../../controllers/SettingsContext';
 
 const GREEN = '#007E3E';
 const INK_DARK = '#141414';
@@ -46,7 +47,7 @@ export interface DefectLiabilityItem {
   isExpired?: boolean;
 }
 
-export interface DefectLiabilityPeriodScreenProps = {
+export interface DefectLiabilityPeriodScreenProps {
   onBack?: () => void;
   onRaiseRequest?: (projectCode: string) => void;
   onSelectItem?: (item: DefectLiabilityItem) => void;
@@ -58,11 +59,13 @@ export default function DefectLiabilityPeriodScreen({
   onSelectItem,
 }: DefectLiabilityPeriodScreenProps) {
   const insets = useSafeAreaInsets();
-  const { dlp_vendor_response_hours } = useSettings();
+  const { settings } = useSettings();
+  const dlp_vendor_response_hours = settings?.dlp_vendor_response_hours;
   const [records, setRecords] = useState<DefectLiabilityItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [raiseRaising, setRaising] = useState(false);
+  const [viewingRaiseRequest, setViewingRaiseRequest] = useState(false);
 
   // Fetch DLP records on mount
   useEffect(() => {
@@ -86,7 +89,7 @@ export default function DefectLiabilityPeriodScreen({
               id: record.id,
               title: record.projectCode || 'Unknown Project',
               subtitle: record.projectCode || 'Unknown project',
-              status: record.status || 'request_raised',
+              status: (record.status === 'resolved' ? 'closed' : 'request_raised') as 'request_raised' | 'closed',
               daysLeft,
               daysLeftText,
               isExpired,
@@ -139,7 +142,7 @@ export default function DefectLiabilityPeriodScreen({
 
       {/* ==================================================================
           1. HEADER BLOCK (width: 390, height: 198, padding-bottom: 20px)
-         ================================================================== */
+         ================================================================== */}
       <View
         style={[
           styles.headerBlock,
@@ -257,9 +260,9 @@ export default function DefectLiabilityPeriodScreen({
                 >
                   <Stop offset="0%" stopColor="#FFE2AB" stopOpacity={1} />
                   <Stop offset="100%" stopColor="#F7B53A" stopOpacity={1} />
-                </Defs>
-                <Rect width="100%" height="100%" fill="url(#goldRadialDlp)" />
-              </Svg>
+                </RadialGradient>
+              </Defs>
+              <Rect width="100%" height="100%" fill="url(#goldRadialDlp)" />
             </Svg>
           </View>
 
@@ -274,9 +277,9 @@ export default function DefectLiabilityPeriodScreen({
       </View>
 
       {/* Raise Request Sheet (when shown) */}
-      {setViewingRaiseRequest && (
+      {viewingRaiseRequest && (
         <View style={styles.raiseSheet}>
-          <View style={styles.raiseSheetOverlay} onPress={() => setViewingRaiseRequest(false)} />
+          <Pressable style={styles.raiseSheetOverlay} onPress={() => setViewingRaiseRequest(false)} />
           <View style={styles.raiseSheetContainer}>
             <View style={styles.raiseSheetHeader}>
               <Text style={styles.raiseSheetTitle}>Raise Service Request</Text>
@@ -326,10 +329,10 @@ function XIcon({ size = 18, color = '#787A76' }: { size?: number; color?: string
   return (
     <View style={styles.xIconContainer}>
       <Pressable accessibilityRole="button" onPress={() => {}} style={styles.xIconButton}>
-        <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth={2}>
-          <line x1={18} y1={6} x2={6} y2={18} />
-          <line x1={6} y1={6} x2={18} y2={18} />
-        </svg>
+        <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+          <Line x1={18} y1={6} x2={6} y2={18} stroke={color} strokeWidth={2} />
+          <Line x1={6} y1={6} x2={18} y2={18} stroke={color} strokeWidth={2} />
+        </Svg>
       </Pressable>
     </View>
   );
@@ -501,13 +504,14 @@ const styles = StyleSheet.create({
   /* Empty State */
   emptyState: {
     padding: 40,
-    textAlign: 'center',
-    color: MUTED_GRAY,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   emptyText: {
     fontFamily: 'Manrope',
     fontSize: 14,
     color: MUTED_GRAY,
+    textAlign: 'center',
   },
 
   /* Raise Request Wrap */
@@ -515,7 +519,7 @@ const styles = StyleSheet.create({
     width: '100%',
     alignItems: 'center',
     marginTop: 20,
-    marginBottom: insets.bottom + 20,
+    marginBottom: 20,
   },
   raiseRequestBtn: {
     width: '100%',
@@ -624,5 +628,12 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     fontSize: 16,
     color: '#FFFFFF',
+  },
+  xIconContainer: {
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  xIconButton: {
+    padding: 4,
   },
 });

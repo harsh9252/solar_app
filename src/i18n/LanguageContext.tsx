@@ -6,6 +6,7 @@ import React, {
   useMemo,
   useState,
 } from 'react';
+import { NativeModules } from 'react-native';
 import { TRANSLATIONS, TranslationKey, TranslationRecord } from './translations';
 
 export interface LanguageContextType {
@@ -32,15 +33,17 @@ async function readPersistedLanguage(): Promise<string | null> {
   }
 
   try {
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
-    const RNFS = require('react-native-fs');
-    const fs = RNFS?.default ?? RNFS;
-    if (fs?.DocumentDirectoryPath && typeof fs.readFile === 'function') {
-      const path = `${fs.DocumentDirectoryPath}/${LANGUAGE_STORAGE_KEY}.txt`;
-      const exists = await fs.exists(path);
-      if (exists) {
-        const saved = await fs.readFile(path, 'utf8');
-        if (typeof saved === 'string' && saved.trim()) return saved.trim();
+    if (NativeModules?.RNFSManager) {
+      // eslint-disable-next-line @typescript-eslint/no-var-requires
+      const RNFS = require('react-native-fs');
+      const fs = RNFS?.default ?? RNFS;
+      if (fs?.DocumentDirectoryPath && typeof fs.readFile === 'function') {
+        const path = `${fs.DocumentDirectoryPath}/${LANGUAGE_STORAGE_KEY}.txt`;
+        const exists = await fs.exists(path);
+        if (exists) {
+          const saved = await fs.readFile(path, 'utf8');
+          if (typeof saved === 'string' && saved.trim()) return saved.trim();
+        }
       }
     }
   } catch {
@@ -64,12 +67,14 @@ async function writePersistedLanguage(lang: string): Promise<void> {
   }
 
   try {
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
-    const RNFS = require('react-native-fs');
-    const fs = RNFS?.default ?? RNFS;
-    if (fs?.DocumentDirectoryPath && typeof fs.writeFile === 'function') {
-      const path = `${fs.DocumentDirectoryPath}/${LANGUAGE_STORAGE_KEY}.txt`;
-      await fs.writeFile(path, lang, 'utf8');
+    if (NativeModules?.RNFSManager) {
+      // eslint-disable-next-line @typescript-eslint/no-var-requires
+      const RNFS = require('react-native-fs');
+      const fs = RNFS?.default ?? RNFS;
+      if (fs?.DocumentDirectoryPath && typeof fs.writeFile === 'function') {
+        const path = `${fs.DocumentDirectoryPath}/${LANGUAGE_STORAGE_KEY}.txt`;
+        await fs.writeFile(path, lang, 'utf8');
+      }
     }
   } catch {
     // Ignore in test/non-native runtime

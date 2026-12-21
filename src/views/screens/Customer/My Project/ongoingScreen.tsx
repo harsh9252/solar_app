@@ -149,6 +149,8 @@ export default function OngoingScreen({
           limit,
           search: debouncedQuery || undefined,
         },
+        undefined,
+        undefined,
         signal,
       ),
     {

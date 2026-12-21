@@ -93,7 +93,7 @@ export default function VendorAMCProjectDetailsScreen({
 
       {/* ==================================================================
           1. HEADER BLOCK
-         ================================================================== */
+         ================================================================== */}
       <View style={styles.headerBlock}>
         <View style={styles.headerContentRow}>
           <Pressable
@@ -150,7 +150,7 @@ export default function VendorAMCProjectDetailsScreen({
       )}
 
       {/* Action Buttons */}
-      <View style={styles.actionButtons}>
+      <View style={[styles.actionButtons, { paddingBottom: insets.bottom + 20 }]}>
         <Pressable
           accessibilityLabel="Schedule Visit"
           accessibilityRole="button"
@@ -273,7 +273,7 @@ const styles = StyleSheet.create({
   },
   actionButtons: {
     paddingHorizontal: 20,
-    paddingBottom: insets.bottom + 20,
+    paddingBottom: 20,
     gap: 12,
   },
   btn: {

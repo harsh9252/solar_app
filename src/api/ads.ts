@@ -42,5 +42,3 @@ export function getActiveAds(
 }> {
   return get(`/ads/active?placement=${placement}`);
 }
-
-export type { AdSlot, ActiveAd, AdsResponse };

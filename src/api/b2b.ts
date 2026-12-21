@@ -117,9 +117,9 @@ export function getB2BListings(
   listings: B2BListing[];
   meta?: any;
 }> {
-  const params: any = {};
-  if (status) params.status = status;
-  return get('/b2b/listings', { auth: true, params });
+  const query: Record<string, string> = {};
+  if (status) query.status = status;
+  return get('/b2b/listings', { auth: true, query });
 }
 
 // === 3. POST /b2b/listings ===
@@ -180,6 +180,7 @@ export function getB2BRequirements(): Promise<{
 
 export function createB2BRequirement(
   requirement: B2BRequirement,
+  files?: PickedFile[],
 ): Promise<{
   success: boolean;
   requirement?: B2BRequirement;
@@ -187,7 +188,7 @@ export function createB2BRequirement(
 }> {
   const formData = buildFormData(
     { product: requirement.product, area: requirement.area, mode: requirement.mode },
-    { files: requirement.files }
+    { files }
   );
   return post('/b2b/requirements', undefined, { formData, auth: true });
 }
@@ -335,14 +336,3 @@ export function createB2BReport(
   const formData = buildFormData({ type: report.type, title: report.title, description: report.description }, {});
   return post('/b2b/reports', undefined, { formData, auth: true });
 }
-
-export type { 
-  B2BMode, 
-  B2BProfile, 
-  B2BListing, 
-  B2BListingForm, 
-  B2BRequirement, 
-  B2BBid, 
-  B2BOrder, 
-  B2BReport 
-};

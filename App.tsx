@@ -1378,6 +1378,7 @@ function AppContent() {
             if (item.category === 'amc') {
               setSelectedVendorProject({
                 id: projCode,
+                code: projCode,
                 title: item.title,
                 subtitle: item.subtitle,
                 category: 'amc',
@@ -1391,6 +1392,7 @@ function AppContent() {
             }
             setSelectedVendorProject({
               id: projCode,
+              code: projCode,
               title: item.title,
               subtitle: item.subtitle,
               category: 'new_jobs',
@@ -1422,6 +1424,7 @@ function AppContent() {
             const isAmcProj = src?.category === 'amc';
             setSelectedVendorProject({
               id: projectCode,
+              code: projectCode,
               title: src?.title || `Project ${projectCode}`,
               subtitle: src?.subtitle || projectCode,
               category: isAmcProj ? 'amc' : 'new_jobs',
@@ -1481,6 +1484,7 @@ function AppContent() {
             const isCompleted = proj.status === 'completed';
             setSelectedVendorProject({
               ...proj,
+              code: proj.code,
               progress: isCompleted ? 100 : (proj.progress || 0),
               progressLabel: isCompleted ? '100% Completed' : (proj.progressLabel || '0% Completed'),
             });

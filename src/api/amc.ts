@@ -161,7 +161,7 @@ export function raiseAmcRequirement(
     responseTime: options.responseTime,
     partsIncluded: JSON.stringify(options.partsIncluded),
     terms: options.terms,
-  }, { photos: options.photos, files: option.files });
+  }, { photos: options.photos, files: options.files });
   return post<{
     success: boolean;
     requirement?: AmcRequirement;
@@ -224,11 +224,9 @@ export function scheduleVisit(
   visit?: AmcVisitSchedule;
   error?: { code: string; message: string; details: unknown };
 }> {
-  const formData = buildFormData({}, { files: options.files, photos: option.photos });
-  // Include report as a field
   const formDataWithReport = buildFormData(
     { report: options.report },
-    { files: option.files, photos: options.photos }
+    { files: options.files, photos: options.photos }
   );
   return post<{
     success: boolean;
@@ -301,7 +299,7 @@ export function vendorCompleteVisit(
   visit?: AmcVisitSchedule;
   error?: { code: string; message: string; details: unknown };
 }> {
-  const formData = buildFormData({ report: options.report }, { files: option.files, photos: option.photos });
+  const formData = buildFormData({ report: options.report }, { files: options.files, photos: options.photos });
   return post<{
     success: boolean;
     visit?: AmcVisitSchedule;
@@ -312,27 +310,3 @@ export function vendorCompleteVisit(
     { formData, auth: true },
   );
 }
-
-export type { 
-  AmcMode, 
-  AmcConfig, 
-  AmcPlan, 
-  AmcRequirement, 
-  AmcSubscription, 
-  AmcVisitSchedule, 
-  AmcVisitReport, 
-  AmcAssignedContract, 
-  AmcRequirementForm,
-  getAmcConfig,
-  getAmcPlans,
-  subscribeToPlan,
-  raiseAmcRequirement,
-  getMyAmcRequirements,
-  getMySubscriptions,
-  getAmcSubscriptionDetail,
-  scheduleVisit,
-  renewSubscription,
-  getAssignedAmcContracts,
-  vendorScheduleVisit,
-  vendorCompleteVisit
-};

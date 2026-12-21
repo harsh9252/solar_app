@@ -8,6 +8,7 @@ import {
   StatusBar,
 } from 'react-native';
 import { Check, Calendar } from 'lucide-react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 const GREEN = '#007E3E';
 const INK_DARK = '#3E3E3E';
@@ -33,13 +34,14 @@ export default function VendorAMCVisitScheduledSuccessScreen({
   onBack,
   onGoHome,
 }: VendorAMCVisitScheduledSuccessProps) {
+  const insets = useSafeAreaInsets();
   return (
     <View style={styles.root}>
       <StatusBar barStyle="light-content" />
 
       {/* ==================================================================
           1. SUCCESS SCREEN
-         ================================================================== */
+         ================================================================== */}
       <View style={styles.successContainer}>
         <Check size={48} color="#1F2937" strokeWidth={3} />
         <Text style={styles.successTitle}>Visit Scheduled Successfully</Text>
@@ -50,8 +52,8 @@ export default function VendorAMCVisitScheduledSuccessScreen({
 
       {/* ==================================================================
           2. FOOTER WITH ACTIONS
-         ================================================================== */
-      <View style={styles.footer}>
+         ================================================================== */}
+      <View style={[styles.footer, { paddingBottom: insets.bottom + 20 }]}>
         <Pressable
           accessibilityLabel="Go Home"
           accessibilityRole="button"
@@ -99,7 +101,7 @@ const styles = StyleSheet.create({
   },
   footer: {
     paddingHorizontal: 20,
-    paddingBottom: insets.bottom + 20,
+    paddingBottom: 20,
     gap: 12,
     justifyContent: 'flex-end',
   },

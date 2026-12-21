@@ -78,10 +78,10 @@ export function getNotifications(
   hasMore: boolean;
   meta?: any;
 }> {
-  const params: any = {};
-  if (page) params.page = page;
-  if (limit) params.limit = limit;
-  return get('/notifications', { auth: true, params });
+  const query: Record<string, number> = {};
+  if (page) query.page = page;
+  if (limit) query.limit = limit;
+  return get('/notifications', { auth: true, query });
 }
 
 // === 2. PATCH /notifications/:id/read ===
@@ -133,13 +133,3 @@ export function updateNotificationPreferences(
 }> {
   return patch('/notifications/preferences', preferences, { auth: true });
 }
-
-export type { 
-  NotificationType, 
-  Notification, 
-  NotificationListItem, 
-  NotificationPreferences, 
-  NotificationPollResult, 
-  MarkReadOptions, 
-  MarkAllReadOptions 
-};

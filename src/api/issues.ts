@@ -171,5 +171,3 @@ export function resolveIssue(
 }> {
   return post(`/issues/${encodeURIComponent(issueId)}/resolve`, {}, { auth: true });
 }
-
-export type { Issue, Comment, Attachment, IssueListItem, IssueCategory, RaiseIssueOptions, AddCommentOptions, RaiseIssueResponse };

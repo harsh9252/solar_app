@@ -8,7 +8,7 @@ import {
   Text,
   View,
 } from 'react-native';
-import { ArrowLeft, Check, Clock, FileText } from 'lucide-react-native';
+import { ArrowLeft, Check, Clock, FileText, Sun } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { getAmcSubscriptionDetail } from '../../../../api/amc';
 import { ApiError } from '../../../../api/errors';
@@ -58,7 +58,7 @@ export default function ContractDetailsScreen({
 
       {/* ==================================================================
           1. HEADER BLOCK
-         ================================================================== */
+         ================================================================== */}
       <View style={styles.headerBlock}>
         <View style={styles.headerContentRow}>
           <Pressable
@@ -84,7 +84,7 @@ export default function ContractDetailsScreen({
       >
         {/* ==================================================================
             2. CONTRACT CARD
-           ================================================================== */
+           ================================================================== */}
         <View style={styles.contractCard}>
           <View style={styles.cardTopRow}>
             <View style={styles.sunIconBox}>
@@ -101,7 +101,7 @@ export default function ContractDetailsScreen({
 
           {/* ==================================================================
               3. DETAILS ROWS
-             ================================================================== */
+             ================================================================== */}
           <View style={styles.detailsRows}>
             <View style={styles.detailRow}>
               <Text style={styles.detailLabel}>AMC ID</Text>
@@ -122,7 +122,7 @@ export default function ContractDetailsScreen({
 
         {/* ==================================================================
             4. SUBSCRIPTION STATUS
-           ================================================================== */
+           ================================================================== */}
         <View style={styles.statusSection}>
           <Text style={styles.statusLabel}>Status</Text>
           <View style={styles.statusBadge}>
@@ -133,7 +133,7 @@ export default function ContractDetailsScreen({
 
       {/* ==================================================================
           5. FOOTER WITH BACK BUTTON
-         ================================================================== */
+         ================================================================== */}
       <View style={styles.footer}>
         <Pressable
           accessibilityLabel="Back"
@@ -173,7 +173,7 @@ const styles = StyleSheet.create({
   },
   headerTitle: {
     fontFamily: BRICOLAGE_BOLD_FONT,
-    fontWeight: BRICOLAGE_EXTRABOLD_WEIGHT,
+    fontWeight: BRICOLAGE_BOLD_WEIGHT,
     fontSize: 20,
     lineHeight: 24,
     color: '#FFFFFF',
@@ -265,5 +265,51 @@ const styles = StyleSheet.create({
     fontSize: 14,
     color: '#1E7D32',
     marginLeft: 8,
+  },
+  pressed: {
+    opacity: 0.85,
+  },
+  backButtonBox: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: '#FFFFFF14',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  cardTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  sunIconBox: {
+    width: 44,
+    height: 44,
+    borderRadius: 12,
+    backgroundColor: '#E8F5E9',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  titleCol: {
+    flex: 1,
+    gap: 2,
+  },
+  cardTitle: {
+    fontFamily: BRICOLAGE_BOLD_FONT,
+    fontWeight: BRICOLAGE_BOLD_WEIGHT,
+    fontSize: 16,
+    color: INK_DARK,
+  },
+  cardSubtitle: {
+    fontFamily: 'Manrope',
+    fontSize: 13,
+    color: MUTED_GRAY,
+  },
+  divider: {
+    height: 1,
+    backgroundColor: BORDER_LIGHT,
+  },
+  detailsRows: {
+    gap: 8,
   },
 });

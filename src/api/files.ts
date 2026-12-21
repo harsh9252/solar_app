@@ -3,6 +3,7 @@
  * Never embeds tokens in URLs.
  */
 
+import { NativeModules } from 'react-native';
 import { getApiUrl } from './env';
 import { ApiError, defaultCodeForStatus, defaultMessageForStatus } from './errors';
 import { TOKEN_KEYS, tokenStore } from './tokenStore';
@@ -157,25 +158,27 @@ export async function downloadFile(
 
   // Try react-native-fs if installed
   try {
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
-    const RNFS = require('react-native-fs');
-    const fs = RNFS?.default ?? RNFS;
-    if (fs && typeof fs.downloadFile === 'function') {
-      const dest = `${fs.CachesDirectoryPath}/${safeName}`;
-      const job = fs.downloadFile({
-        fromUrl: targetUrl,
-        toFile: dest,
-        headers,
-      });
-      const res = await job.promise;
-      if (res.statusCode >= 400) {
-        throw createDownloadHttpError(res.statusCode);
+    if (NativeModules?.RNFSManager) {
+      // eslint-disable-next-line @typescript-eslint/no-var-requires
+      const RNFS = require('react-native-fs');
+      const fs = RNFS?.default ?? RNFS;
+      if (fs && typeof fs.downloadFile === 'function') {
+        const dest = `${fs.CachesDirectoryPath}/${safeName}`;
+        const job = fs.downloadFile({
+          fromUrl: targetUrl,
+          toFile: dest,
+          headers,
+        });
+        const res = await job.promise;
+        if (res.statusCode >= 400) {
+          throw createDownloadHttpError(res.statusCode);
+        }
+        const localUri = dest.startsWith('file://') ? dest : `file://${dest}`;
+        if (options.share) {
+          await shareLocalFile(localUri);
+        }
+        return { uri: localUri, status: res.statusCode };
       }
-      const localUri = dest.startsWith('file://') ? dest : `file://${dest}`;
-      if (options.share) {
-        await shareLocalFile(localUri);
-      }
-      return { uri: localUri, status: res.statusCode };
     }
   } catch (err) {
     if (err instanceof ApiError) {

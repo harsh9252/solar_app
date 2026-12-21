@@ -292,7 +292,9 @@ export default function UnlockBidsScreen({
           usingApi ? (
             <RefreshControl
               refreshing={live.refreshing}
-              onRefresh={live.refresh}
+              onRefresh={() => {
+                void live.refresh();
+              }}
               colors={[GREEN]}
               tintColor={GREEN}
             />

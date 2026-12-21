@@ -47,7 +47,7 @@ export default function VendorAMCUpdateVisitStatusScreen({
 
       {/* ==================================================================
           1. HEADER BLOCK
-         ================================================================== */
+         ================================================================== */}
       <View style={styles.headerBlock}>
         <View style={styles.headerContentRow}>
           <Pressable
@@ -65,7 +65,7 @@ export default function VendorAMCUpdateVisitStatusScreen({
 
       {/* ==================================================================
           2. STATUS SELECTION
-         ================================================================== */
+         ================================================================== */}
       <View style={styles.formSection}>
         <Text style={styles.formTitle}>Update Visit Status</Text>
         <Text style={styles.formSubtext}>
@@ -73,7 +73,12 @@ export default function VendorAMCUpdateVisitStatusScreen({
         </Text>
 
         {/* In Progress Status */}
-        <View style={styles.statusOption} onPress={() => setStatus('in_progress')}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityState={{ selected: status === 'in_progress' }}
+          style={styles.statusOption}
+          onPress={() => setStatus('in_progress')}
+        >
           <View style={styles.statusCircleInProgress}>
             <Check size={16} color="#FFFFFF" strokeWidth={2} />
           </View>
@@ -83,10 +88,15 @@ export default function VendorAMCUpdateVisitStatusScreen({
               Visit is currently in progress
             </Text>
           </View>
-        </View>
+        </Pressable>
 
         {/* Resolved Status */}
-        <View style={styles.statusOption} onPress={() => setStatus('resolved')}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityState={{ selected: status === 'resolved' }}
+          style={styles.statusOption}
+          onPress={() => setStatus('resolved')}
+        >
           <View style={styles.statusCircleResolved}>
             <Check size={16} color="#FFFFFF" strokeWidth={2} />
           </View>
@@ -96,13 +106,13 @@ export default function VendorAMCUpdateVisitStatusScreen({
               Visit has been resolved
             </Text>
           </View>
-        </View>
+        </Pressable>
       </View>
 
       {/* ==================================================================
           3. ACTION BUTTON
-         ================================================================== */
-      <View style={styles.actionBar}>
+         ================================================================== */}
+      <View style={[styles.actionBar, { paddingBottom: insets.bottom + 20 }]}>
         <Pressable
           accessibilityLabel="Update Status"
           accessibilityRole="button"
@@ -163,6 +173,12 @@ const styles = StyleSheet.create({
     color: INK_DARK,
     marginBottom: 12,
   },
+  formSubtext: {
+    fontFamily: 'Manrope',
+    fontSize: 13,
+    color: MUTED_GRAY,
+    marginBottom: 8,
+  },
   statusOption: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -201,7 +217,7 @@ const styles = StyleSheet.create({
   },
   actionBar: {
     paddingHorizontal: 20,
-    paddingBottom: insets.bottom + 20,
+    paddingBottom: 20,
     gap: 8,
   },
   updateBtn: {
@@ -212,6 +228,12 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     paddingVertical: 8,
+  },
+  updateBtnPressed: {
+    opacity: 0.85,
+  },
+  pressed: {
+    opacity: 0.7,
   },
   updateBtnText: {
     fontFamily: 'Manrope',
